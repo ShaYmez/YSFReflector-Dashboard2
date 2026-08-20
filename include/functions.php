@@ -108,8 +108,70 @@ function getConfigItem($section, $key, $configs) {
     return '';
 }
 
+/**
+ * Resolve the reflector log file for dated G4KLX/pYSF logs, logrotate (PREFIX.log),
+ * or the newest PREFIX-*.log. Do not glob PREFIX*.log — that would match
+ * other FileRoot names in the same directory (e.g. YSFReflector2350).
+ */
+function resolveReflectorLogFile($logDir, $logPrefix) {
+    $logDir = rtrim($logDir, "/\\");
+    $dated = $logDir . "/" . $logPrefix . "-" . date("Y-m-d") . ".log";
+    if (is_readable($dated)) {
+        return $dated;
+    }
+    $plain = $logDir . "/" . $logPrefix . ".log";
+    if (is_readable($plain)) {
+        return $plain;
+    }
+    $matches = glob($logDir . "/" . $logPrefix . "-*.log");
+    if ($matches) {
+        usort($matches, function ($a, $b) {
+            return filemtime($b) - filemtime($a);
+        });
+        foreach ($matches as $file) {
+            if (is_readable($file)) {
+                return $file;
+            }
+        }
+    }
+    return $dated;
+}
+
+function parseLinkedPeerLine($logLine) {
+    $timestamp = substr($logLine, 3, 19);
+    $rest = trim(substr($logLine, 27));
+    if (preg_match('/^([A-Za-z0-9\/\-]+)\s*:\s*(\S+)/', $rest, $m)) {
+        return array(
+            'callsign' => $m[1],
+            'timestamp' => $timestamp,
+            'ipport' => $m[2]
+        );
+    }
+    return array(
+        'callsign' => trim(substr($logLine, 31, 10)),
+        'timestamp' => $timestamp,
+        'ipport' => trim(substr($logLine, 31))
+    );
+}
+
+function addUniqueLinkedPeer(&$peers, $peer) {
+    $callsign = trim($peer['callsign']);
+    if ($callsign === '') {
+        return;
+    }
+    foreach ($peers as $existing) {
+        if (trim($existing['callsign']) === $callsign) {
+            return;
+        }
+        if (!empty($peer['ipport']) && $existing['ipport'] === $peer['ipport']) {
+            return;
+        }
+    }
+    $peers[] = $peer;
+}
+
 function getYSFReflectorLog() {
-    $logPath = YSFREFLECTORLOGPATH."/".YSFREFLECTORLOGPREFIX."-".date("Y-m-d").".log";
+    $logPath = resolveReflectorLogFile(YSFREFLECTORLOGPATH, YSFREFLECTORLOGPREFIX);
     $logLines = array();
     if (file_exists($logPath) && is_readable($logPath)) {
         if ($log = fopen($logPath, 'r')) {
@@ -144,6 +206,24 @@ function isNoiseLogLine($logLine) {
             strpos($logLine,"YSF server status enquiry from") !== false);
 }
 
+function isYSFTransmissionLine($logLine) {
+    if (isNoiseLogLine($logLine) || isTransmissionEndLine($logLine)) {
+        return false;
+    }
+    return (strpos($logLine, "Received data from") !== false
+        || strpos($logLine, "Received RF data from") !== false
+        || strpos($logLine, "Received network data from") !== false
+        || strpos($logLine, "Transmission from") !== false);
+}
+
+function sanitizeYSFTarget($target) {
+    $target = trim($target);
+    if ($target === '' || strpos($target, '*') !== false || stripos($target, 'FICH') !== false) {
+        return 'ALL';
+    }
+    return $target;
+}
+
 function isTransmissionEndLine($logLine) {
     return (strpos($logLine,"end of") !== false || strpos($logLine,"watchdog has expired") !== false || 
             strpos($logLine,"ended RF data") !== false || strpos($logLine,"ended network") !== false);
@@ -153,16 +233,18 @@ function getHeardList($logLines) {
     $heardList = array();
     $dttxend = "";
     foreach ($logLines as $logLine) {
-        // Filter out noise lines
-        if (isNoiseLogLine($logLine)) {
+        if (!isYSFTransmissionLine($logLine)) {
+            if (isTransmissionEndLine($logLine)) {
+                $txend = substr($logLine, 3, 19);
+                $dttxend = new DateTime($txend);
+            }
             continue;
         }
-        
-        // Check if line contains required keywords for transmission data
+
         $fromPos = strpos($logLine, "from");
         $toPos = strpos($logLine, " to ");
         $atPos = strpos($logLine, " at ");
-        
+
         if ($fromPos !== false && $toPos !== false && $atPos !== false && $toPos > $fromPos && $atPos > $toPos) {
             $duration = "transmitting";
             $timestamp = substr($logLine, 3, 19);
@@ -170,25 +252,18 @@ function getHeardList($logLines) {
             if ($dttxend !== "") {
                 $duration = $dttimestamp->diff($dttxend)->format("%s");
             }
-            
+
             $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
-            $target = substr($logLine, $toPos + 4, $atPos - $toPos - 4);
+            $target = sanitizeYSFTarget(substr($logLine, $toPos + 4, $atPos - $toPos - 4));
             $gateway = substr($logLine, $atPos + 4);
             if (strpos($gateway, "FICH") !== false) {
                 $gateway = substr($gateway, 0, strpos($gateway, "FICH"));
             }
             $gateway = trim($gateway);
-            
-            // Callsign or ID should be less than MAX_CALLSIGN_LENGTH chars long, otherwise it could be erroneous
-            if ( strlen($callsign) < MAX_CALLSIGN_LENGTH ) {
+
+            if (strlen($callsign) < MAX_CALLSIGN_LENGTH) {
                 array_push($heardList, array(convertTimezone($timestamp), $callsign, $target, $gateway, $duration));
             }
-        }
-        
-        // Track transmission end times for duration calculation
-        if(isTransmissionEndLine($logLine)) {
-            $txend = substr($logLine, 3, 19);
-            $dttxend = new DateTime($txend);
         }
     }
     return $heardList;
@@ -214,47 +289,35 @@ function getCurrentlyTXing($logLines) {
     for ($i = count($logLines) - 1; $i >= 0; $i--) {
         $logLine = $logLines[$i];
         
-        // Filter out noise log lines
-        if (isNoiseLogLine($logLine)) {
+        if (!isYSFTransmissionLine($logLine)) {
             continue;
         }
-        
-        // Skip transmission end markers in this pass
-        if (isTransmissionEndLine($logLine)) {
-            continue;
-        }
-        
-        // Check positions of required keywords
+
         $fromPos = strpos($logLine, "from");
         $toPos = strpos($logLine, " to ");
         $atPos = strpos($logLine, " at ");
-        
-        // Check if this is a transmission line with proper keyword ordering
+
         if ($fromPos !== false && $toPos !== false && $atPos !== false && $toPos > $fromPos && $atPos > $toPos) {
             $timestamp = substr($logLine, 3, 19);
             $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
-            
-            // Only process if callsign is valid length
+
             if (strlen($callsign) < MAX_CALLSIGN_LENGTH) {
-                // Parse timestamp and check if it's recent
                 $txTime = new DateTime($timestamp, new DateTimeZone('UTC'));
                 $now = new DateTime('now', new DateTimeZone('UTC'));
                 $diff = $now->getTimestamp() - $txTime->getTimestamp();
-                
-                // Check if transmission is within timeout window
+
                 if ($diff >= 0 && $diff <= $txTimeout) {
-                    // Found most recent transmission data - record details
                     $mostRecentTXIndex = $i;
                     $mostRecentTXTime = $txTime;
                     $currentCallsign = $callsign;
-                    $currentTarget = substr($logLine, $toPos + 4, $atPos - $toPos - 4);
+                    $currentTarget = sanitizeYSFTarget(substr($logLine, $toPos + 4, $atPos - $toPos - 4));
                     $currentGateway = substr($logLine, $atPos + 4);
                     if (strpos($currentGateway, "FICH") !== false) {
                         $currentGateway = substr($currentGateway, 0, strpos($currentGateway, "FICH"));
                     }
                     $currentGateway = trim($currentGateway);
                 }
-                break; // Found the most recent transmission data
+                break;
             }
         }
     }
@@ -291,26 +354,22 @@ function getCurrentlyTXing($logLines) {
         if (isTransmissionEndLine($logLine)) {
             break;
         }
-        
-        // Skip noise
-        if (isNoiseLogLine($logLine)) {
+
+        if (!isYSFTransmissionLine($logLine)) {
             continue;
         }
-        
-        // Check if this is a TX data line from the same callsign
+
         $fromPos = strpos($logLine, "from");
         $toPos = strpos($logLine, " to ");
         $atPos = strpos($logLine, " at ");
-        
+
         if ($fromPos !== false && $toPos !== false && $atPos !== false && $toPos > $fromPos && $atPos > $toPos) {
             $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
-            
+
             if ($callsign === $currentCallsign) {
-                // Same callsign - this is part of the same transmission
                 $timestamp = substr($logLine, 3, 19);
                 $transmissionStartTime = new DateTime($timestamp, new DateTimeZone('UTC'));
             } else {
-                // Different callsign - the current transmission started after this
                 break;
             }
         }
@@ -348,21 +407,15 @@ function getLinkedGateways($logLines) {
         if (strpos($logLine, "No repeaters/gateways linked")) {
             return $gateways;
         }
-        if (strpos($logLine, "Currently linked repeaters/gateways")) {
-            for ($j = $i+1; $j < count($logLines); $j++) {
-                $logLine = $logLines[$j];
-                if (!startsWith(substr($logLine,27), "   ")) {
-                    return $gateways;
-                } else {
-                    $timestamp = substr($logLine, 3, 19);
-                    $callsign = substr($logLine, 31, 10);
-                    $ipport = substr($logLine,31);
-                    $key = searchForKey("ipport",$ipport, $gateways);
-                    if ($key === NULL) {
-                        array_push($gateways, Array('callsign'=>$callsign,'timestamp'=>$timestamp,'ipport'=>$ipport));
-                    }
+        if (strpos($logLine, "Currently linked repeaters/gateways") !== false) {
+            for ($j = $i + 1; $j < count($logLines); $j++) {
+                $peerLine = $logLines[$j];
+                if (!startsWith(substr($peerLine, 27), "   ")) {
+                    break;
                 }
+                addUniqueLinkedPeer($gateways, parseLinkedPeerLine($peerLine));
             }
+            return $gateways;
         }
     }
     return $gateways;

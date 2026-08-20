@@ -196,6 +196,7 @@ sudo certbot --nginx -d your-domain.com -d www.your-domain.com  # For Nginx
 - Verify YSFReflector is running: `systemctl status ysfreflector`
 - Check log file path in config
 - Ensure web server has read permissions on log files
+- Dated logs (`YSFReflector-YYYY-MM-DD.log`) and logrotate (`YSFReflector.log`) are both supported
 
 ### Setup page won't create config.php
 
