@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-08-20
+
+### Added
+- SEO/AI: unique meta description, Open Graph, JSON-LD, `robots.txt`, `llms.txt`, `sitemap.php`, favicon.
+- Layout options for community operators: `LAST_HEARD_FIRST` and `SHOW_SYSTEM_INFO` (defaults keep the current layout).
+- Public INSTALL rewritten for independent YSFReflector / pYSFReflector hosts (virtual host, HTTPS, `master` branch, git ownership).
+
+### Changed
+- Apache examples disable directory indexes and deny `/config` and `/.git`.
+
+### Removed
+- Unused `api/tx_status.php`.
+
+---
+
 ## [2.0.2] - 2026-08-20
 
 ### Fixed

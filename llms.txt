@@ -1,0 +1,10 @@
+# YSFReflector-Dashboard2
+
+> Live status dashboard for G4KLX YSFReflector and IU5JAE pYSFReflector.
+
+This website is a web dashboard operators install next to a YSF reflector. It shows linked Yaesu System Fusion gateways, last-heard callsigns, the current transmitter, and host CPU/disk stats. It is not a radio and does not carry voice traffic.
+
+- Project: https://github.com/ShaYmez/YSFReflector-Dashboard2
+- License: GPL-3.0
+- Typical page: connected gateways, last heard, system information
+- Config lives in /config/ (not public) after setup.php is removed

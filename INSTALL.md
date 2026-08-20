@@ -1,49 +1,25 @@
-# Installation Guide
+# YSFReflector-Dashboard2 — Installation Guide
 
-## Quick Start
-
-This guide will help you install and configure YSFReflector-Dashboard2 on your server.
+For **your own** G4KLX YSFReflector or IU5JAE pYSFReflector (any reflector ID, any host). This is the official Dashboard2 used on FreeSTAR and by independent reflector operators.
 
 ## Prerequisites
 
-- Linux server (Debian/Ubuntu recommended)
-- PHP >= 7.4 (tested with PHP 7.4, 8.0, 8.1, 8.2, and 8.3)
-- Node.js >= 16.x
-- Web server (Apache or Nginx)
-- YSFReflector or pYSFReflector installed and running
+- Linux (Debian/Ubuntu recommended)
+- Working **YSFReflector** (G4KLX) or **pYSFReflector**
+- PHP 7.4–8.3 (`php`, `php-cli`, `php-mbstring`)
+- Node.js >= 16.x (to build CSS once)
+- Apache or Nginx
+- Git
 
-### PHP Compatibility
-
-This dashboard is fully compatible with:
-- PHP 7.4 (minimum required version)
-- PHP 8.0, 8.1, 8.2, 8.3 (tested and confirmed)
-
-All deprecated functions have been replaced with PHP 8+ compatible alternatives.
-
-## Step-by-Step Installation
-
-### 1. Install Dependencies
-
-#### On Debian/Ubuntu:
+## 1. Install packages (Debian/Ubuntu)
 
 ```bash
-# Update system
-sudo apt update && sudo apt upgrade -y
-
-# Install PHP and required extensions
-sudo apt install -y php php-cli php-fpm php-json php-mbstring
-
-# Install Node.js (if not already installed)
-curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
-sudo apt install -y nodejs
-
-# Install Apache or Nginx
-sudo apt install -y apache2  # For Apache
-# OR
-sudo apt install -y nginx php-fpm  # For Nginx
+sudo apt update
+sudo apt install -y apache2 php php-cli php-mbstring php-xml git nodejs npm
+# or: sudo apt install -y nginx php-fpm php-cli php-mbstring git nodejs npm
 ```
 
-### 2. Download Dashboard
+## 2. Clone
 
 ```bash
 cd /var/www/html
@@ -51,183 +27,163 @@ sudo git clone https://github.com/ShaYmez/YSFReflector-Dashboard2.git
 cd YSFReflector-Dashboard2
 ```
 
-### 3. Build Assets
+Default branch is **`master`**.
+
+## 3. Build CSS
 
 ```bash
-npm install
-npm run build:css
+sudo npm install
+sudo npm run build:css
 ```
 
-### 4. Set Permissions IMPORTANT!!
+## 4. Permissions
 
 ```bash
 sudo chown -R www-data:www-data /var/www/html/YSFReflector-Dashboard2
 sudo chmod -R 755 /var/www/html/YSFReflector-Dashboard2
+sudo mkdir -p /var/www/html/YSFReflector-Dashboard2/config
+sudo chown www-data:www-data /var/www/html/YSFReflector-Dashboard2/config
+sudo chmod 775 /var/www/html/YSFReflector-Dashboard2/config
 ```
 
-### 5. Configure Web Server
+Replace `www-data` with `apache` / `nginx` if needed. **Do not use `chmod 777`.**
 
-#### Apache Configuration
+## 5. Virtual host
+
+### Apache
 
 Create `/etc/apache2/sites-available/ysf-dashboard.conf`:
 
 ```apache
 <VirtualHost *:80>
-    ServerName your-domain.com
-    ServerAlias www.your-domain.com
-    
+    ServerName ysf.yourdomain.com
     DocumentRoot /var/www/html/YSFReflector-Dashboard2
-    
+
     <Directory /var/www/html/YSFReflector-Dashboard2>
         Options -Indexes +FollowSymLinks
         AllowOverride All
         Require all granted
     </Directory>
-    
+
+    <Directory /var/www/html/YSFReflector-Dashboard2/config>
+        Require all denied
+    </Directory>
+    <Directory /var/www/html/YSFReflector-Dashboard2/.git>
+        Require all denied
+    </Directory>
+
     ErrorLog ${APACHE_LOG_DIR}/ysf-dashboard-error.log
     CustomLog ${APACHE_LOG_DIR}/ysf-dashboard-access.log combined
 </VirtualHost>
 ```
-
-Enable the site:
 
 ```bash
 sudo a2ensite ysf-dashboard
 sudo systemctl reload apache2
 ```
 
-#### Nginx Configuration
+Point DNS (or a hosts file) at this server, then open `http://ysf.yourdomain.com/setup.php`.
+
+### Nginx
 
 Create `/etc/nginx/sites-available/ysf-dashboard`:
 
 ```nginx
 server {
     listen 80;
-    server_name your-domain.com www.your-domain.com;
-    
+    server_name ysf.yourdomain.com;
     root /var/www/html/YSFReflector-Dashboard2;
     index index.php index.html;
-    
+
     location / {
         try_files $uri $uri/ =404;
     }
-    
+
     location ~ \.php$ {
         include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/var/run/php/php7.4-fpm.sock;
-        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
-        include fastcgi_params;
+        fastcgi_pass unix:/var/run/php/php8.2-fpm.sock;
     }
-    
-    location ~ /\.ht {
+
+    location ~ /\.(git|ht) {
         deny all;
     }
-    
-    location ~ /config/ {
+
+    location ^~ /config/ {
+        deny all;
+    }
+
+    location ^~ /include/ {
         deny all;
     }
 }
 ```
 
-Enable the site:
+Adjust the PHP-FPM socket to your version (`php7.4-fpm.sock`, `php8.3-fpm.sock`, …).
 
 ```bash
 sudo ln -s /etc/nginx/sites-available/ysf-dashboard /etc/nginx/sites-enabled/
-sudo nginx -t
-sudo systemctl reload nginx
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-### 6. Initial Setup
+## 6. Setup wizard
 
-1. Open your browser and navigate to `http://your-domain.com/setup.php`
-
-2. Fill in the configuration form:
-
-   **Dashboard Branding:**
-   - Dashboard Name: Your reflector name
-   - Dashboard Tagline: Custom tagline
-   - Logo URL: (optional) URL to your logo image or drop image file in /img
-
-   **YSFReflector Configuration:**
-   - Path to Log Files: `/var/log/YSFReflector/`
-   - Log File Prefix: `YSFReflector`
-   - Path to YSFReflector.ini: `/etc/`
-   - YSFReflector.ini Filename: `YSFReflector.ini`
-   - Path to Executable: `/usr/local/bin/`
-
-   **Global Settings:**
-   - Select your timezone
-   - Set refresh interval (default: 60 seconds)
-   - Configure other options as needed
-
-3. Click "Save Configuration"
-
-4. **IMPORTANT:** Delete setup.php for security:
-   ```bash
-   sudo rm /var/www/html/YSFReflector-Dashboard2/setup.php
-   ```
-
-### 7. Verify Installation
-
-Navigate to `http://your-domain.com/index.php` to see your dashboard.
-
-## SSL/HTTPS Configuration (Recommended)
-
-### Using Let's Encrypt (Certbot)
+1. Browse to `http://ysf.yourdomain.com/setup.php`
+2. Set dashboard name, tagline, logo, log path, and `YSFReflector.ini` path
+3. Save, then **delete setup.php**:
 
 ```bash
-# Install Certbot
-sudo apt install -y certbot python3-certbot-apache  # For Apache
-# OR
-sudo apt install -y certbot python3-certbot-nginx  # For Nginx
-
-# Obtain certificate
-sudo certbot --apache -d your-domain.com -d www.your-domain.com  # For Apache
-# OR
-sudo certbot --nginx -d your-domain.com -d www.your-domain.com  # For Nginx
-
-# Auto-renewal is configured automatically
+sudo rm /var/www/html/YSFReflector-Dashboard2/setup.php
 ```
 
-## Troubleshooting
+YSFReflector logs (dated or logrotate) are both supported:
 
-### Dashboard shows "No gateways connected"
+```ini
+[Log]
+FilePath=/var/log/YSFReflector/
+FileRoot=YSFReflector
+FileRotate=1
+```
 
-- Verify YSFReflector is running: `systemctl status ysfreflector`
-- Check log file path in config
-- Ensure web server has read permissions on log files
-- Dated logs (`YSFReflector-YYYY-MM-DD.log`) and logrotate (`YSFReflector.log`) are both supported
+The web user must be able to **read** that directory.
 
-### Setup page won't create config.php
+YSFReflector / pYSFReflector `[Info]` Name, Id, and Description are shown in the header.
 
-- Check directory permissions: `ls -la /var/www/html/YSFReflector-Dashboard2/`
-- Ensure www-data has write access
+## HTTPS
 
-### PHP errors
-
-- Check PHP error log: `tail -f /var/log/apache2/error.log` or `/var/log/nginx/error.log`
-- Verify PHP version: `php -v` (must be >= 7.4)
-
-### CSS not loading properly
-
-- Rebuild CSS: `npm run build:css`
-- Clear browser cache
-- Check file permissions on assets/css/output.css
+```bash
+sudo apt install -y certbot python3-certbot-apache   # or python3-certbot-nginx
+sudo certbot --apache -d ysf.yourdomain.com
+```
 
 ## Updating
 
-To update the dashboard:
+Always pull **`master`** as the owner of the clone (usually root), then restore `www-data` ownership. That avoids `fatal: detected dubious ownership` and `cannot open '.git/FETCH_HEAD': Permission denied`.
 
 ```bash
 cd /var/www/html/YSFReflector-Dashboard2
-git pull origin main
-npm install
-npm run build:css
+sudo git pull origin master
+sudo npm install
+sudo npm run build:css
 sudo chown -R www-data:www-data .
+sudo rm -f setup.php
+```
+
+If git still complains about ownership:
+
+```bash
+sudo git config --global --add safe.directory /var/www/html/YSFReflector-Dashboard2
+```
+
+## Layout options (`config/config.php`)
+
+Live tables refresh every 5 seconds in the browser (`REFRESHAFTER` is unused).
+
+```php
+define("LAST_HEARD_FIRST", true);   // last heard above linked list
+define("SHOW_SYSTEM_INFO", false);  // hide uptime / load panel
 ```
 
 ## Support
 
-For issues or questions:
-- GitHub Issues: https://github.com/ShaYmez/YSFReflector-Dashboard2/issues
-- Check the README.md for more information
+- Issues: https://github.com/ShaYmez/YSFReflector-Dashboard2/issues
+- Live example: https://ysf.freestar.network
