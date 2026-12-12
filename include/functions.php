@@ -379,6 +379,59 @@ function closeLoggedStream(&$streams, &$open, $key, $ts, $type) {
 }
 
 /**
+ * Read the pYSFReflector3 collector database (collector3.py, SQLite).
+ *
+ * The collector listens to the reflector JSON stream, where every "stream_start" carries the
+ * exact DG-ID the transmission went out on. The text log does not, so with two gateways sharing
+ * a callsign on different DG-IDs it can only guess. Streams are matched by the stream id that
+ * pYSF3 writes in front of every log line ("<0001234> Received data from ...").
+ *
+ * Config (config/config.php): define("COLLECTOR_DB", "/opt/pysfreflector/collector3.db");
+ * (that path is also the default). The web server user needs read access to the file.
+ *
+ * Returns array('streams' => stream_id(int) => row) or null when not available.
+ */
+function getCollectorData() {
+    static $cache = false;
+    if ($cache !== false) {
+        return $cache;
+    }
+    $cache = null;
+    $file = defined("COLLECTOR_DB") ? COLLECTOR_DB : '/opt/pysfreflector/collector3.db';
+    if (!is_string($file) || $file === '' || !is_readable($file)) {
+        return null;
+    }
+    $sql = "SELECT stream_id, status, call, gw, dgid FROM streams";
+    $rows = array();
+    try {
+        if (class_exists('SQLite3')) {
+            $db = new SQLite3($file, SQLITE3_OPEN_READONLY);
+            $db->busyTimeout(500);
+            $res = $db->query($sql);
+            while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
+                $rows[] = $row;
+            }
+            $db->close();
+        } elseif (class_exists('PDO') && in_array('sqlite', PDO::getAvailableDrivers())) {
+            $pdo = new PDO('sqlite:' . $file);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+        } else {
+            return null;
+        }
+    } catch (Exception $e) {
+        return null;
+    }
+    $streams = array();
+    foreach ($rows as $row) {
+        // the column has INTEGER affinity: '0001234' is stored as 1234
+        $streams[intval($row['stream_id'])] = $row;
+    }
+    $cache = array('streams' => $streams);
+    return $cache;
+}
+
+/**
  * Single pass over the reflector log that rebuilds, in order:
  *  - the connected gateways (last full list + later Adding/Removing events),
  *    each one identified by IP:port, with its current DG-ID when known;
@@ -390,7 +443,7 @@ function closeLoggedStream(&$streams, &$open, $key, $ts, $type) {
  * Works with the stock G4KLX YSFReflector log (no DG-ID, no stream ids: streams
  * are then tracked by callsign) and with pYSFReflector3.
  */
-function getReflectorState($logLines, $now = null) {
+function getReflectorState($logLines, $now = null, $collector = null) {
     if ($now === null) {
         $now = time();
     }
@@ -524,9 +577,11 @@ function getReflectorState($logLines, $now = null) {
                 'start'     => (int)strtotime($ts . ' UTC'),
                 'end'       => null,
                 'end_type'  => null,
-                'dgid'      => count($dgids) ? $dgids[0] : null,
+                // several candidate DG-IDs (same-callsign gateways) and no collector data: do not guess
+                'dgid'      => (count($dgids) === 1) ? $dgids[0] : null,
                 'dgid_all'  => $dgids,
                 'uncertain' => $uncertain,
+                'exact'     => false,
                 'legacy'    => ($id === null)
             );
             $open[$key] = count($streams) - 1;
@@ -552,6 +607,30 @@ function getReflectorState($logLines, $now = null) {
         $gateways = $pending;
     }
 
+    // Exact DG-ID / status of every stream from the collector database (when available)
+    if ($collector !== null) {
+        foreach ($streams as $i => $s) {
+            if ($s['id'] === null || !isset($collector['streams'][intval($s['id'])])) {
+                continue;
+            }
+            $row = $collector['streams'][intval($s['id'])];
+            if (trim($row['call']) !== $s['callsign']) {
+                continue; // same id reused by another stream: do not trust it
+            }
+            $dg = trim((string)$row['dgid']);
+            if ($dg !== '' && ctype_digit($dg)) {
+                $streams[$i]['dgid'] = (string)intval($dg);
+                $streams[$i]['dgid_all'] = array($streams[$i]['dgid']);
+                $streams[$i]['uncertain'] = false;
+                $streams[$i]['exact'] = true;
+            }
+            if ($s['end'] === null && $row['status'] !== 'TX' && $row['status'] !== 'TB') {
+                $streams[$i]['end'] = $s['start_ts'];
+                $streams[$i]['end_type'] = $row['status'];
+            }
+        }
+    }
+
     $active = array();
     $dgidByStream = array();
     $hasDgid = false;
@@ -562,7 +641,7 @@ function getReflectorState($logLines, $now = null) {
             $active[] = $streams[$i];
         }
         if ($s['id'] !== null) {
-            $dgidByStream[$s['id']] = array($s['dgid'], $s['uncertain']);
+            $dgidByStream[$s['id']] = array($streams[$i]['dgid'], $streams[$i]['uncertain']);
         }
     }
     foreach ($gateways as $gw) {
@@ -581,7 +660,8 @@ function getReflectorState($logLines, $now = null) {
         'streams'      => $streams,
         'active'       => $active,
         'dgidByStream' => $dgidByStream,
-        'has_dgid'     => $hasDgid
+        'has_dgid'     => $hasDgid,
+        'source'       => ($collector !== null) ? 'collector' : 'log'
     );
 }
 
@@ -649,61 +729,6 @@ function getGatewayIpDisplay($ipport) {
 }
 
 /**
- * Rooms view: for every DG-ID, the gateways connected to it, the users heard
- * on it recently and the transmissions on the air right now.
- * Note: the reflector only sees gateways and talkers, so a "user" is in a room
- * when he has been heard on it (default window: the last hour).
- */
-function getRoomsOverview($state, $now = null) {
-    if ($now === null) {
-        $now = time();
-    }
-    $window = defined("ROOM_USER_WINDOW") ? intval(ROOM_USER_WINDOW) : 3600;
-    $userLimit = defined("ROOM_USER_LIMIT") ? intval(ROOM_USER_LIMIT) : 15;
-    $rooms = array();
-    $ensure = function ($dgid) use (&$rooms) {
-        if (!isset($rooms[$dgid])) {
-            $rooms[$dgid] = array('dgid' => (string)$dgid, 'gateways' => array(), 'users' => array(), 'tx' => array());
-        }
-    };
-
-    foreach ($state['gateways'] as $gw) {
-        if ($gw['dgid'] === null) {
-            continue;
-        }
-        $ensure($gw['dgid']);
-        $rooms[$gw['dgid']]['gateways'][] = $gw;
-    }
-
-    $seen = array();
-    for ($i = count($state['streams']) - 1; $i >= 0; $i--) {
-        $s = $state['streams'][$i];
-        if ($s['dgid'] === null || ($now - $s['start']) > $window) {
-            continue;
-        }
-        if (isset($seen[$s['callsign']])) {
-            continue;
-        }
-        $seen[$s['callsign']] = true;
-        $ensure($s['dgid']);
-        if (count($rooms[$s['dgid']]['users']) < $userLimit) {
-            $rooms[$s['dgid']]['users'][] = $s;
-        }
-    }
-    foreach ($state['active'] as $s) {
-        if ($s['dgid'] === null) {
-            continue;
-        }
-        $ensure($s['dgid']);
-        $rooms[$s['dgid']]['tx'][] = $s;
-    }
-    uksort($rooms, function ($a, $b) {
-        return intval($a) - intval($b);
-    });
-    return array_values($rooms);
-}
-
-/**
  * Everything the dashboard shows, already formatted for output (GDPR, QRZ,
  * escaping, DG-ID names). Shared by index.php and api/dashboard_data.php.
  */
@@ -711,7 +736,7 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
     if ($now === null) {
         $now = time();
     }
-    $state = getReflectorState($logLines, $now);
+    $state = getReflectorState($logLines, $now, getCollectorData());
     $reverseLogLines = $logLines;
     array_multisort($reverseLogLines, SORT_DESC);
     $lastHeard = getLastHeard($reverseLogLines, $state['dgidByStream']);
@@ -748,7 +773,7 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         'last_heard'    => array(),
         'gateways'      => array(),
         'gateway_count' => count($state['gateways']),
-        'rooms'         => array()
+        'dgid_source'   => $state['source']
     );
 
     foreach ($state['active'] as $s) {
@@ -778,7 +803,18 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
     }
 
     foreach ($state['gateways'] as $gw) {
+        // A gateway is on the air when a live stream came through its callsign on its DG-ID.
+        // With the collector the stream DG-ID is exact, so two same-callsign gateways on
+        // different DG-IDs are told apart.
+        $onAir = false;
+        foreach ($state['active'] as $act) {
+            if ($act['gateway'] === $gw['callsign'] && ($gw['dgid'] === null || $act['dgid'] === null || $act['dgid'] === $gw['dgid'])) {
+                $onAir = true;
+                break;
+            }
+        }
         $item = array(
+            'on_air'           => $onAir,
             'timestamp'        => convertTimezone($gw['connected'] !== null ? $gw['connected'] : $gw['timestamp']),
             'callsign'         => $gw['callsign'],
             'callsign_display' => formatCallsignForDisplay($gw['callsign']),
@@ -788,42 +824,6 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         $payload['gateways'][] = array_merge($item, $dgInfo($gw['dgid'], $gw['uncertain']));
     }
 
-    if ($state['has_dgid']) {
-        foreach (getRoomsOverview($state, $now) as $room) {
-            $r = array(
-                'dgid'        => $room['dgid'],
-                'description' => htmlspecialchars(getDgidDescription($room['dgid']), ENT_QUOTES, 'UTF-8'),
-                'gateways'    => array(),
-                'users'       => array(),
-                'tx'          => array()
-            );
-            foreach ($room['gateways'] as $gw) {
-                $r['gateways'][] = array(
-                    'callsign_display' => formatCallsignForDisplay($gw['callsign']),
-                    'fixed'            => ($gw['t_hold'] !== null && $gw['t_hold'] < 0),
-                    'ip_display'       => htmlspecialchars(getGatewayIpDisplay($gw['ipport']), ENT_QUOTES, 'UTF-8')
-                );
-            }
-            foreach ($room['users'] as $u) {
-                $user = array(
-                    'callsign_display' => formatCallsignForDisplay($u['callsign']),
-                    'gateway_display'  => formatCallsignForDisplay($u['gateway']),
-                    'time'             => convertTimezone($u['start_ts']),
-                    'on_air'           => (bool)$u['active'],
-                    'dgid_uncertain'   => (bool)$u['uncertain']
-                );
-                $qrz = getQrzLink($u['callsign']);
-                if ($qrz !== null) {
-                    $user['qrz_link'] = $qrz;
-                }
-                $r['users'][] = $user;
-            }
-            foreach ($room['tx'] as $s) {
-                $r['tx'][] = $streamItem($s);
-            }
-            $payload['rooms'][] = $r;
-        }
-    }
     return $payload;
 }
 

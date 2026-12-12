@@ -5,29 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-12
+
+### Fixed
+- **Wrong DG-ID for a transmission** when several gateways share a callsign on different DG-IDs. The DG-ID of each
+  stream is now read from the pYSFReflector3 collector database (`collector3.db`, matched by stream id), which holds the
+  exact value sent by the reflector. Without the collector, an ambiguous stream shows `-` instead of a guess.
+- The gateway that is transmitting is marked **ON AIR** in Connected Gateways (same-callsign gateways on different
+  DG-IDs are told apart).
+- Removed the `?` next to DG-IDs in Last Heard / Connected Gateways (an estimate now only has a tooltip).
+
+### Removed
+- The **Rooms (DG-ID)** panel and its options (`ROOM_USER_WINDOW`, `ROOM_USER_LIMIT`).
+
+### Added
+- `COLLECTOR_DB` option (default `/opt/pysfreflector/collector3.db`) and `dgid_source` in the API; the footer shows which
+  source is in use.
+
+---
+
 ## [2.1.0] - 2026-12-12
 
 ### Added
-- **pYSFReflector3 DG-ID support** — DG-ID of every gateway, stream and last-heard entry, read from the
-  reflector log (`Adding ... DG-ID`, `Changed DG-ID`, `Back to Home`, and the extended "Currently linked" list).
-- **Rooms (DG-ID) panel** — per DG-ID: connected gateways (FIXED badge for static links), users heard
-  recently and live transmissions. Optional names via `DGID_DESCRIPTIONS`.
-- **Simultaneous transmissions** — streams are tracked by their stream id, so several talkers on different
-  DG-IDs are shown at the same time (one card each). `api/dashboard_data.php` gains `tx_streams`, `rooms`
-  and `has_dgid`; `tx_status` is kept for compatibility.
-- Optional `SHOW_GATEWAY_IP`, `ROOM_USER_WINDOW`, `ROOM_USER_LIMIT`.
+- **pYSFReflector3 DG-ID support** in Connected Gateways, Last Heard and the live transmission cards.
+- **Simultaneous transmissions**: streams are tracked by stream id, one card each; `api/dashboard_data.php` gains
+  `tx_streams` and `has_dgid` (`tx_status` kept for compatibility).
+- Optional `DGID_DESCRIPTIONS` and `SHOW_GATEWAY_IP`.
 
 ### Fixed
-- **Connected Gateways merged stations with the same callsign** — gateways are now identified by IP:port, so two
-  stations (hotspot + repeater, bridges, several ports) with the same callsign are listed as two entries.
-- Connected gateways now follow `Adding` / `Removing` events between full lists instead of waiting for the next list.
-- A reflector restart of pYSFReflector (`Starting pYSFReflector`) now clears the gateway list.
-- Gateway/last-heard names are HTML-escaped and QRZ links are URL-encoded (the callsign comes from the network).
-- In GDPR mode QRZ links no longer expose the full callsign.
+- **Connected Gateways merged stations with the same callsign**: gateways are now identified by IP:port.
+- Connected gateways follow `Adding` / `Removing` events between full lists.
+- `Starting pYSFReflector` now clears the gateway list.
+- Names are HTML-escaped and QRZ links URL-encoded; in GDPR mode QRZ links no longer expose the full callsign.
 
 ### Changed
-- `index.php` and the API share one payload builder (`buildDashboardPayload()`), so the first render and the live
-  updates can no longer differ.
+- `index.php` and the API share one payload builder (`buildDashboardPayload()`).
 
 ---
 

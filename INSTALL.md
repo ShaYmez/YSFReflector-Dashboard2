@@ -183,34 +183,39 @@ define("LAST_HEARD_FIRST", true);   // last heard above linked list
 define("SHOW_SYSTEM_INFO", false);  // hide uptime / load panel
 ```
 
-## pYSFReflector3: DG-ID rooms and multi-stream (`config/config.php`)
+## pYSFReflector3: DG-ID and multi-stream (`config/config.php`)
 
-When the reflector is pYSFReflector3 the dashboard detects DG-IDs from the reflector log
-(no collector or SQLite database needed) and automatically shows:
+With pYSFReflector3 the dashboard shows the DG-ID of every gateway, transmission and last-heard entry,
+one **TRANSMITTING** card per simultaneous stream, and an **ON AIR** marker on the gateway that is
+transmitting. All of it is hidden on the stock G4KLX YSFReflector, which has no DG-IDs.
 
-- a **Rooms (DG-ID)** panel: gateways connected to each DG-ID, users heard on it and every
-  transmission on the air in that room;
-- one **TRANSMITTING** card per simultaneous stream (several DG-IDs can be talking at once);
-- a **DG-ID** column in *Connected Gateways* and *Last Heard*.
+### Exact DG-ID: collector3 (recommended)
 
-All of this is hidden on the stock G4KLX YSFReflector, which has no DG-IDs.
+The reflector text log does not say on which DG-ID a transmission went out. When two gateways share a
+callsign on different DG-IDs the log alone cannot tell which one is talking. The `collector3.py` service
+that ships with pYSFReflector3 records every stream with its exact DG-ID in `collector3.db`; the dashboard
+matches those records with the stream id written in the log, so the DG-ID is exact.
 
 ```php
+define("COLLECTOR_DB", "/opt/pysfreflector/collector3.db");   // default path, only needed if different
 // Optional: names shown next to each DG-ID
 define("DGID_DESCRIPTIONS", array("9" => "Local_reflector", "22" => "MP_Italia", "31" => "MP_Sardegna"));
-define("ROOM_USER_WINDOW", 3600);   // seconds a user stays listed in a room after being heard (default 3600)
-define("ROOM_USER_LIMIT", 15);      // max users listed per room (default 15)
 define("SHOW_GATEWAY_IP", false);   // show gateway IP:port (last octet hidden) to tell same-callsign gateways apart
 ```
 
-Notes:
+Requirements:
 
-- The reflector only sees gateways and talkers, so a user appears in a room when he has been
-  heard on it, not while merely listening.
-- The log identifies a gateway by callsign only. If two gateways share a callsign **and** are on
-  different DG-IDs, a stream through them is shown with `?` until it can be told apart; the full
-  gateway list (every 2 minutes) corrects it.
-- Keep `FileLevel=1` (the default) or `0` in the `[Log]` section of `pysfreflector.ini`; level 2 hides the `Adding` / `Changed DG-ID` / transmission lines the dashboard reads.
+- `collector3` running (`systemctl status collector`) and PHP with the `sqlite3` extension (`sudo apt install php-sqlite3`, then reload the web server).
+- The web server user (e.g. `www-data`) must be able to read the database and its folder:
+  `sudo chmod 755 /opt/pysfreflector && sudo chmod 644 /opt/pysfreflector/collector3.db`.
+- The page footer shows `DG-ID source: collector3` when the database is in use.
+
+### Without collector3 (log only)
+
+The dashboard still works from the log (`Adding`, `Changed DG-ID`, the periodic gateway list). A transmission
+through a callsign that is connected on several DG-IDs is then shown with `-` instead of a guessed DG-ID,
+and every gateway with that callsign is marked ON AIR. Keep `FileLevel=1` (or `0`) in the `[Log]` section of
+`pysfreflector.ini` so those lines are written.
 
 ## Support
 

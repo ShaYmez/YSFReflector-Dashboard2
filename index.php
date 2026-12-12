@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.0");
+define("VERSION", "2.1.1");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -188,18 +188,6 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             </div>
         </div>
 
-        <!-- Rooms (DG-ID): gateways, users heard and live transmissions per room (pYSFReflector3) -->
-        <div id="rooms-section" class="card-glossy p-6 mb-8" style="display:none">
-            <h2 class="text-2xl font-bold mb-6 flex items-center">
-                <svg class="w-6 h-6 mr-3 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"></path>
-                </svg>
-                Rooms (DG-ID)
-            </h2>
-            <div id="rooms-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
-            <p class="text-xs text-white/50 mt-4">Users are listed in the room where they were last heard (last hour). <span class="text-amber-300">?</span> = the DG-ID could not be told apart (several gateways share the callsign).</p>
-        </div>
-
         <?php ob_start(); ?>
         <!-- Main Content Grid -->
         <div class="grid grid-cols-1 <?php echo $showSystemInfo ? 'lg:grid-cols-2' : ''; ?> gap-8 mb-8">
@@ -305,6 +293,9 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 $lastReload = new DateTime();
                 $lastReload->setTimezone(new DateTimeZone(TIMEZONE));
                 echo "YSFReflector-Dashboard2 V".VERSION." | Last Reload ".$lastReload->format('Y-m-d, H:i:s')." (".TIMEZONE.")";
+                if ($hasDgid) {
+                    echo " | DG-ID source: ".($dash['dgid_source'] === 'collector' ? 'collector3' : 'log only (collector3 db not readable)');
+                }
                 $time = microtime();
                 $time = explode(' ', $time);
                 $time = $time[1] + $time[0];
@@ -335,8 +326,8 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             if (item.dgid === null || item.dgid === undefined) {
                 return '<span class="text-white/40">-</span>';
             }
-            let html = '<span class="inline-flex items-center gap-2"><span class="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 font-semibold">' +
-                item.dgid + (item.dgid_uncertain ? '<span class="text-amber-300" title="DG-ID not certain: several gateways share this callsign">?</span>' : '') + '</span>';
+            const tip = item.dgid_uncertain ? ' title="Estimated from the log (collector3 not available)"' : '';
+            let html = '<span class="inline-flex items-center gap-2"' + tip + '><span class="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 font-semibold">' + item.dgid + '</span>';
             if (item.dgid_description) {
                 html += '<span class="text-white/70 text-sm">' + item.dgid_description + '</span>';
             }
@@ -379,74 +370,6 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             document.getElementById('tx-list').innerHTML = html;
         }
 
-        // Rooms: who is connected and who is talking, per DG-ID
-        function renderRooms(rooms, hasDgid) {
-            const section = document.getElementById('rooms-section');
-            if (!section) return;
-            if (!hasDgid) {
-                section.style.display = 'none';
-                return;
-            }
-            section.style.display = 'block';
-            const grid = document.getElementById('rooms-grid');
-            if (!rooms || rooms.length === 0) {
-                grid.innerHTML = '<p class="text-white/60">No active rooms</p>';
-                return;
-            }
-
-            let html = '';
-            rooms.forEach(room => {
-                const onAir = room.tx.length > 0;
-                html += '<div class="rounded-xl p-4 border ' + (onAir ? 'border-red-500/60 bg-red-500/10' : 'border-white/15 bg-white/5') + '">';
-                html += '<div class="flex items-start justify-between mb-3"><div>';
-                html += '<p class="text-2xl font-bold">DG-ID ' + room.dgid + '</p>';
-                if (room.description) {
-                    html += '<p class="text-sm text-white/60">' + room.description + '</p>';
-                }
-                html += '</div><span class="px-2 py-1 rounded-full text-xs font-semibold bg-blue-500/20 text-blue-300">' +
-                    room.gateways.length + (room.gateways.length === 1 ? ' gateway' : ' gateways') + '</span></div>';
-
-                // Every transmission currently on the air in this room
-                room.tx.forEach(tx => {
-                    html += '<div class="flex items-center justify-between rounded-lg bg-red-500/20 px-3 py-2 mb-2">';
-                    html += '<div class="flex items-center min-w-0"><span class="inline-block w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></span>';
-                    html += '<span class="font-bold">' + callsignHtml(tx.source_display, tx.qrz_link) + '</span>';
-                    html += '<span class="text-white/60 text-sm ml-2 truncate">&rarr; ' + tx.target + ' via ' + tx.gateway_display + '</span></div>';
-                    html += '<span class="text-sm text-red-300 ml-2">' + fmtDuration(tx.duration) + '</span></div>';
-                });
-
-                html += '<p class="text-xs uppercase tracking-wide text-white/50 mt-3 mb-1">Gateways</p><div class="flex flex-wrap gap-2">';
-                if (room.gateways.length === 0) {
-                    html += '<span class="text-white/40 text-sm">none connected</span>';
-                }
-                room.gateways.forEach(gw => {
-                    html += '<span class="px-2 py-1 rounded-md bg-white/10 text-sm">' + gw.callsign_display;
-                    if (gw.fixed) html += ' <span class="text-purple-300 text-xs">FIXED</span>';
-                    if (gw.ip_display) html += ' <span class="text-white/40 text-xs">' + gw.ip_display + '</span>';
-                    html += '</span>';
-                });
-                html += '</div>';
-
-                html += '<p class="text-xs uppercase tracking-wide text-white/50 mt-3 mb-1">Users heard</p>';
-                if (room.users.length === 0) {
-                    html += '<p class="text-white/40 text-sm">nobody heard recently</p>';
-                } else {
-                    html += '<ul class="space-y-1">';
-                    room.users.forEach(u => {
-                        html += '<li class="flex items-center justify-between text-sm"><span>';
-                        if (u.on_air) html += '<span class="inline-block w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></span>';
-                        html += callsignHtml(u.callsign_display, u.qrz_link);
-                        if (u.dgid_uncertain) html += '<span class="text-amber-300" title="DG-ID not certain">?</span>';
-                        html += ' <span class="text-white/40">via ' + u.gateway_display + '</span></span>';
-                        html += '<span class="text-white/50">' + String(u.time).substring(11) + '</span></li>';
-                    });
-                    html += '</ul>';
-                }
-                html += '</div>';
-            });
-            grid.innerHTML = html;
-        }
-
         function setColumnVisible(id, visible) {
             const el = document.getElementById(id);
             if (el) el.style.display = visible ? '' : 'none';
@@ -463,7 +386,10 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             }
             let html = '';
             gateways.forEach(gateway => {
-                html += '<tr><td>' + gateway.timestamp + '</td><td>' + gateway.callsign_display;
+                html += '<tr' + (gateway.on_air ? ' class="bg-red-500/10"' : '') + '><td>' + gateway.timestamp + '</td><td>';
+                if (gateway.on_air) html += '<span class="inline-block w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></span>';
+                html += gateway.callsign_display;
+                if (gateway.on_air) html += ' <span class="ml-2 px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-xs">ON AIR</span>';
                 if (gateway.fixed) html += ' <span class="ml-2 px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-xs">FIXED</span>';
                 if (gateway.ip_display) html += ' <span class="ml-2 text-white/40 text-xs">' + gateway.ip_display + '</span>';
                 html += '</td>';
@@ -496,7 +422,6 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
         function renderDashboard(data) {
             const hasDgid = !!data.has_dgid;
             renderTx(data.tx_streams);
-            renderRooms(data.rooms, hasDgid);
 
             const gatewayCountEl = document.getElementById('gateway-count');
             if (gatewayCountEl) gatewayCountEl.textContent = data.gateway_count;
