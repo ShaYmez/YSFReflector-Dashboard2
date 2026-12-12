@@ -2,7 +2,7 @@
 
 Modern web application dashboard for viewing connected gateways, repeaters, active users, and system statistics for YSFReflector and pYSFReflector.
 
-Version 2.0.3 Official
+Version 2.1.0 Official
 
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 ![PHP](https://img.shields.io/badge/PHP-7.4%20%7C%208.x-purple.svg)
@@ -14,6 +14,8 @@ Version 2.0.3 Official
 - **Fully Responsive** - Works seamlessly on desktop, tablet, and mobile devices. App ready!
 - **Real-time Monitoring** - View connected gateways, last heard list, and system stats
 - **Improved TX Detection** - Faster more responsive TX update logic
+- **DG-ID Rooms (pYSFReflector3)** - See which gateways and users are in each DG-ID, with several simultaneous transmissions shown at once
+- **Same-callsign gateways** - Stations sharing a callsign are listed separately (identified by IP:port)
 - **Easy Setup** - Initial setup wizard for first-time configuration
 - **Branding** - Customize dashboard name, tagline, and logo
 - **System Monitoring** - CPU load, temperature, disk usage, and uptime

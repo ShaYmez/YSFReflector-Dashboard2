@@ -9,6 +9,7 @@
 define('MAX_CALLSIGN_LENGTH', 11);
 define('FROM_KEYWORD_OFFSET', 5); // Length of "from "
 define('TO_KEYWORD_OFFSET', 5);   // Correct offset for callsign extraction
+define('TX_TIMEOUT', 180);        // seconds a stream without end marker is still shown as on the air
 
 function getYSFReflectorVersion() {
     $filename = YSFREFLECTORPATH."/YSFReflector";
@@ -137,39 +138,6 @@ function resolveReflectorLogFile($logDir, $logPrefix) {
     return $dated;
 }
 
-function parseLinkedPeerLine($logLine) {
-    $timestamp = substr($logLine, 3, 19);
-    $rest = trim(substr($logLine, 27));
-    if (preg_match('/^([A-Za-z0-9\/\-]+)\s*:\s*(\S+)/', $rest, $m)) {
-        return array(
-            'callsign' => $m[1],
-            'timestamp' => $timestamp,
-            'ipport' => $m[2]
-        );
-    }
-    return array(
-        'callsign' => trim(substr($logLine, 31, 10)),
-        'timestamp' => $timestamp,
-        'ipport' => trim(substr($logLine, 31))
-    );
-}
-
-function addUniqueLinkedPeer(&$peers, $peer) {
-    $callsign = trim($peer['callsign']);
-    if ($callsign === '') {
-        return;
-    }
-    foreach ($peers as $existing) {
-        if (trim($existing['callsign']) === $callsign) {
-            return;
-        }
-        if (!empty($peer['ipport']) && $existing['ipport'] === $peer['ipport']) {
-            return;
-        }
-    }
-    $peers[] = $peer;
-}
-
 function getYSFReflectorLog() {
     $logPath = resolveReflectorLogFile(YSFREFLECTORLOGPATH, YSFREFLECTORLOGPREFIX);
     $logLines = array();
@@ -186,11 +154,11 @@ function getYSFReflectorLog() {
     return $logLines;
 }
 
-function getLastHeard($logLines) {
+function getLastHeard($logLines, $dgidByStream = array()) {
     //returns last heard list from log
     $lastHeard = array();
     $heardCalls = array();
-    $heardList = getHeardList($logLines);
+    $heardList = getHeardList($logLines, $dgidByStream);
     foreach ($heardList as $listElem) {
         if(array_search($listElem[1], $heardCalls) === false) {
             array_push($heardCalls, $listElem[1]);
@@ -229,7 +197,7 @@ function isTransmissionEndLine($logLine) {
             strpos($logLine,"ended RF data") !== false || strpos($logLine,"ended network") !== false);
 }
 
-function getHeardList($logLines) {
+function getHeardList($logLines, $dgidByStream = array()) {
     $heardList = array();
     $dttxend = "";
     foreach ($logLines as $logLine) {
@@ -262,163 +230,601 @@ function getHeardList($logLines) {
             $gateway = trim($gateway);
 
             if (strlen($callsign) < MAX_CALLSIGN_LENGTH) {
-                array_push($heardList, array(convertTimezone($timestamp), $callsign, $target, $gateway, $duration));
+                // DG-ID of the stream (pYSF3), looked up by the <stream id> written in the log
+                $streamId = getLogStreamId($logLine);
+                $dgid = null;
+                $dgidUncertain = false;
+                if ($streamId !== null && isset($dgidByStream[$streamId])) {
+                    $dgid = $dgidByStream[$streamId][0];
+                    $dgidUncertain = $dgidByStream[$streamId][1];
+                }
+                array_push($heardList, array(convertTimezone($timestamp), $callsign, $target, $gateway, $duration, $dgid, $dgidUncertain));
             }
         }
     }
     return $heardList;
 }
 
-function getCurrentlyTXing($logLines) {
-    // Get the most recent transmission from the log
-    // A station is considered "TXing" if:
-    // 1. They have transmitted within the last 180 seconds
-    // 2. There is no transmission end marker after their most recent transmission data
-    // This handles quick key-ups, multimode networks with shared callsigns, and high activity
-    // The 180-second timeout matches the standard amateur radio transmission timeout
-    $txTimeout = 180; // seconds
-    $mostRecentTX = null;
-    
-    // Find the most recent transmission data line to determine current transmitter
-    $currentCallsign = null;
-    $currentTarget = null;
-    $currentGateway = null;
-    $mostRecentTXIndex = -1;
-    $mostRecentTXTime = null;
-    
-    for ($i = count($logLines) - 1; $i >= 0; $i--) {
-        $logLine = $logLines[$i];
-        
-        if (!isYSFTransmissionLine($logLine)) {
-            continue;
-        }
-
-        $fromPos = strpos($logLine, "from");
-        $toPos = strpos($logLine, " to ");
-        $atPos = strpos($logLine, " at ");
-
-        if ($fromPos !== false && $toPos !== false && $atPos !== false && $toPos > $fromPos && $atPos > $toPos) {
-            $timestamp = substr($logLine, 3, 19);
-            $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
-
-            if (strlen($callsign) < MAX_CALLSIGN_LENGTH) {
-                $txTime = new DateTime($timestamp, new DateTimeZone('UTC'));
-                $now = new DateTime('now', new DateTimeZone('UTC'));
-                $diff = $now->getTimestamp() - $txTime->getTimestamp();
-
-                if ($diff >= 0 && $diff <= $txTimeout) {
-                    $mostRecentTXIndex = $i;
-                    $mostRecentTXTime = $txTime;
-                    $currentCallsign = $callsign;
-                    $currentTarget = sanitizeYSFTarget(substr($logLine, $toPos + 4, $atPos - $toPos - 4));
-                    $currentGateway = substr($logLine, $atPos + 4);
-                    if (strpos($currentGateway, "FICH") !== false) {
-                        $currentGateway = substr($currentGateway, 0, strpos($currentGateway, "FICH"));
-                    }
-                    $currentGateway = trim($currentGateway);
-                }
-                break;
-            }
-        }
-    }
-    
-    // If no recent transmission found, return null
-    if ($currentCallsign === null) {
-        return null;
-    }
-    
-    // Now check if there's a transmission end marker after the most recent TX data
-    // by looking forward from the most recent TX index
-    $hasEndedAfterMostRecentData = false;
-    for ($i = $mostRecentTXIndex + 1; $i < count($logLines); $i++) {
-        $logLine = $logLines[$i];
-        if (isTransmissionEndLine($logLine)) {
-            $hasEndedAfterMostRecentData = true;
-            break;
-        }
-    }
-    
-    // If there's an end marker after the most recent data, transmission has ended
-    if ($hasEndedAfterMostRecentData) {
-        return null;
-    }
-    
-    // Now find when this callsign started transmitting to calculate accurate duration
-    // Go backwards from the most recent TX to find the first TX data from this callsign
-    $transmissionStartTime = $mostRecentTXTime;
-    
-    for ($i = $mostRecentTXIndex - 1; $i >= 0; $i--) {
-        $logLine = $logLines[$i];
-        
-        // If we hit an end marker, the transmission started after this
-        if (isTransmissionEndLine($logLine)) {
-            break;
-        }
-
-        if (!isYSFTransmissionLine($logLine)) {
-            continue;
-        }
-
-        $fromPos = strpos($logLine, "from");
-        $toPos = strpos($logLine, " to ");
-        $atPos = strpos($logLine, " at ");
-
-        if ($fromPos !== false && $toPos !== false && $atPos !== false && $toPos > $fromPos && $atPos > $toPos) {
-            $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
-
-            if ($callsign === $currentCallsign) {
-                $timestamp = substr($logLine, 3, 19);
-                $transmissionStartTime = new DateTime($timestamp, new DateTimeZone('UTC'));
-            } else {
-                break;
-            }
-        }
-    }
-    
-    // Calculate duration from the start of the transmission
-    $now = new DateTime('now', new DateTimeZone('UTC'));
-    $duration = $now->getTimestamp() - $transmissionStartTime->getTimestamp();
-    
-    // Return the active transmission info with accurate duration
-    $mostRecentTX = array(
-        'timestamp' => convertTimezone($transmissionStartTime->format('Y-m-d H:i:s')),
-        'source' => $currentCallsign,
-        'target' => $currentTarget,
-        'gateway' => $currentGateway,
-        'duration' => $duration
+/**
+ * Split a "Currently linked" line (or any peer line) into its parts.
+ * Supports the stock G4KLX format:
+ *     GATEWAY   : 217.82.212.214:42000 2/60
+ * and the extended pYSFReflector3 format, which also carries the connection
+ * time, the DG-ID and the back-to-home data:
+ *     GATEWAY   :   217.82.212.214:42000 12/60 : 2026-12-12 10:00:00 31  0  0      0      0
+ */
+function parseLinkedPeerLine($logLine) {
+    $timestamp = substr($logLine, 3, 19);
+    $rest = trim((string)substr($logLine, 27));
+    $peer = array(
+        'callsign'  => '',
+        'timestamp' => $timestamp,
+        'ipport'    => '',
+        'dgid'      => null,
+        'connected' => null,
+        't_hold'    => null,
+        'uncertain' => false
     );
-    
-    return $mostRecentTX;
+    if (preg_match('/^([^\s:]+)\s*:\s*(\S+)(.*)$/', $rest, $m)) {
+        $peer['callsign'] = $m[1];
+        $peer['ipport'] = $m[2];
+        if (preg_match('/\d+\/\d+\s*:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(\d+)\s+(-?\d+)\s+-?\d+\s+-?\d+\s+-?\d+/', $m[3], $x)) {
+            $peer['connected'] = $x[1];
+            $peer['dgid'] = (string)intval($x[2]);
+            $peer['t_hold'] = intval($x[3]);
+        }
+    } else {
+        $peer['callsign'] = trim(substr($logLine, 31, 10));
+        $peer['ipport'] = trim(substr($logLine, 31));
+    }
+    return $peer;
 }
 
-function getLinkedGateways($logLines) {
-    // Parse log format:
-    // M: 2016-06-24 11:11:41.787 Currently linked repeaters/gateways:
-    // M: 2016-06-24 11:11:41.787     GATEWAY   : 217.82.212.214:42000 2/60
-    // M: 2016-06-24 11:11:41.787     DM0GER    : 217.251.59.165:42000 5/60
-    
-    $gateways = Array();
-    for ($i = count($logLines) - 1; $i >= 0; $i--) {
-        $logLine = $logLines[$i];
-        
-        if (strpos($logLine, "Starting YSFReflector")) {
-            return $gateways;
+/**
+ * Add a peer to a keyed list. The identity of a gateway is its IP:port, NOT its
+ * callsign: two different stations may legitimately use the same callsign
+ * (e.g. a hotspot and a repeater, or two bridges) and both must be listed.
+ */
+function addLinkedPeer(&$peers, $peer, &$seq) {
+    if (trim($peer['callsign']) === '') {
+        return;
+    }
+    if ($peer['ipport'] !== '') {
+        $key = $peer['ipport'];
+    } else {
+        $key = 'cs:' . $peer['callsign'] . '#' . (++$seq);
+    }
+    if (!isset($peers[$key])) {
+        $peers[$key] = $peer;
+    }
+}
+
+/**
+ * Apply a DG-ID change (pYSF3 "Changed DG-ID for X from A to B" or
+ * "X Back to Home at DG-ID B") to the tracked gateways. The log only carries
+ * the callsign, so when several gateways share it the change cannot be pinned
+ * to one of them: they are flagged "uncertain" until the next full list.
+ */
+function applyGatewayDgidChange(&$gateways, $callsign, $from, $to) {
+    $cands = array();
+    $exact = array();
+    foreach ($gateways as $key => $gw) {
+        if ($gw['callsign'] !== $callsign) {
+            continue;
         }
-        if (strpos($logLine, "No repeaters/gateways linked")) {
-            return $gateways;
-        }
-        if (strpos($logLine, "Currently linked repeaters/gateways") !== false) {
-            for ($j = $i + 1; $j < count($logLines); $j++) {
-                $peerLine = $logLines[$j];
-                if (!startsWith(substr($peerLine, 27), "   ")) {
-                    break;
-                }
-                addUniqueLinkedPeer($gateways, parseLinkedPeerLine($peerLine));
-            }
-            return $gateways;
+        $cands[] = $key;
+        if ($from === null || $gw['dgid'] === null || $gw['dgid'] === (string)intval($from)) {
+            $exact[] = $key;
         }
     }
-    return $gateways;
+    $to = (string)intval($to);
+    if (count($exact) === 1) {
+        $gateways[$exact[0]]['dgid'] = $to;
+    } elseif (count($cands) === 1) {
+        $gateways[$cands[0]]['dgid'] = $to;
+    } else {
+        foreach ($cands as $key) {
+            $gateways[$key]['uncertain'] = true;
+        }
+    }
+}
+
+/**
+ * Parse the "from X to Y at GATEWAY" part of a transmission line.
+ * Returns null when the line is not a usable transmission line.
+ */
+function parseTransmissionFields($logLine) {
+    $fromPos = strpos($logLine, "from");
+    $toPos = strpos($logLine, " to ");
+    $atPos = strpos($logLine, " at ");
+    if ($fromPos === false || $toPos === false || $atPos === false || $toPos <= $fromPos || $atPos <= $toPos) {
+        return null;
+    }
+    $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
+    if (strlen($callsign) >= MAX_CALLSIGN_LENGTH) {
+        return null;
+    }
+    $target = sanitizeYSFTarget(substr($logLine, $toPos + 4, $atPos - $toPos - 4));
+    $gateway = substr($logLine, $atPos + 4);
+    if (strpos($gateway, "FICH") !== false) {
+        $gateway = substr($gateway, 0, strpos($gateway, "FICH"));
+    }
+    $sql = 0;
+    if (preg_match('/\bSQL:(\d+)/', $logLine, $m)) {
+        $sql = intval($m[1]);
+    }
+    return array(
+        'callsign' => $callsign,
+        'target'   => $target,
+        'gateway'  => trim($gateway),
+        'sql'      => $sql
+    );
+}
+
+/** Stream id written by pYSF3 in front of the message: "<0123456> ..." */
+function getLogStreamId($logLine) {
+    if (preg_match('/^<(\d+)>/', (string)substr($logLine, 27), $m)) {
+        return $m[1];
+    }
+    return null;
+}
+
+function closeLoggedStream(&$streams, &$open, $key, $ts, $type) {
+    if (!isset($open[$key])) {
+        return;
+    }
+    $streams[$open[$key]]['end'] = $ts;
+    $streams[$open[$key]]['end_type'] = $type;
+    unset($open[$key]);
+}
+
+/**
+ * Single pass over the reflector log that rebuilds, in order:
+ *  - the connected gateways (last full list + later Adding/Removing events),
+ *    each one identified by IP:port, with its current DG-ID when known;
+ *  - every stream (transmission), with its stream id, start/end and the DG-ID
+ *    of the gateway it came through, so several simultaneous streams (pYSF3
+ *    multi-stream) are tracked independently;
+ *  - the streams that are on the air right now.
+ *
+ * Works with the stock G4KLX YSFReflector log (no DG-ID, no stream ids: streams
+ * are then tracked by callsign) and with pYSFReflector3.
+ */
+function getReflectorState($logLines, $now = null) {
+    if ($now === null) {
+        $now = time();
+    }
+    $gateways = array();
+    $pending = array();
+    $mode = null;
+    $seq = 0;
+    $streams = array();
+    $open = array();
+
+    foreach ($logLines as $logLine) {
+        $ts = substr($logLine, 3, 19);
+        $msg = rtrim((string)substr($logLine, 27));
+        $indented = (substr($msg, 0, 3) === '   ');
+
+        // A list block (indented lines) ends at the first non indented line
+        if ($mode !== null && !$indented) {
+            if ($mode === 'linked') {
+                $gateways = $pending;
+            }
+            $mode = null;
+            $pending = array();
+        }
+        if ($indented) {
+            if ($mode === 'linked') {
+                addLinkedPeer($pending, parseLinkedPeerLine($logLine), $seq);
+            }
+            continue;
+        }
+
+        if (preg_match('/^Starting p?YSFReflector/i', $msg)) {
+            $gateways = array();
+            foreach (array_keys($open) as $k) {
+                closeLoggedStream($streams, $open, $k, $ts, 'RS');
+            }
+            continue;
+        }
+        if (strpos($msg, 'Currently linked repeaters/gateways') !== false) {
+            $mode = 'linked';
+            $pending = array();
+            continue;
+        }
+        if (strpos($msg, 'Currently muted repeaters/gateways') !== false) {
+            $mode = 'muted';
+            continue;
+        }
+        if (strpos($msg, 'No repeaters/gateways linked') !== false) {
+            $gateways = array();
+            continue;
+        }
+        if (preg_match('/^Adding\s+(\S+)\s+\(([^)]+)\)(?:\s+DG-ID\s+(\d+))?/', $msg, $m)) {
+            $key = trim($m[2]);
+            $gateways[$key] = array(
+                'callsign'  => $m[1],
+                'timestamp' => $ts,
+                'ipport'    => $key,
+                'dgid'      => (isset($m[3]) && $m[3] !== '') ? (string)intval($m[3]) : null,
+                'connected' => $ts,
+                't_hold'    => null,
+                'uncertain' => false
+            );
+            continue;
+        }
+        if (preg_match('/^Removing\s+(\S+)\s+\(([^)]+)\)/', $msg, $m)) {
+            $key = trim($m[2]);
+            if (isset($gateways[$key])) {
+                unset($gateways[$key]);
+            } else {
+                foreach ($gateways as $k => $gw) {
+                    if ($gw['callsign'] === $m[1]) {
+                        unset($gateways[$k]);
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (preg_match('/^Changed DG-ID for (\S+)\s+from (\d+) to (\d+)/', $msg, $m)) {
+            applyGatewayDgidChange($gateways, $m[1], $m[2], $m[3]);
+            continue;
+        }
+        if (preg_match('/^(\S+) Back to Home at DG-ID (\d+)/', $msg, $m)) {
+            applyGatewayDgidChange($gateways, $m[1], null, $m[2]);
+            continue;
+        }
+        if (preg_match('/^Timeout (\S+)/', $msg, $m)) {
+            foreach ($open as $k => $idx) {
+                if ($streams[$idx]['callsign'] === $m[1]) {
+                    closeLoggedStream($streams, $open, $k, $ts, 'TO');
+                }
+            }
+            continue;
+        }
+
+        // Stream start
+        if (isYSFTransmissionLine($logLine)) {
+            $f = parseTransmissionFields($logLine);
+            if ($f === null) {
+                continue;
+            }
+            $id = getLogStreamId($logLine);
+            $key = ($id !== null) ? $id : 'L:' . $f['callsign'];
+            if (isset($open[$key])) {
+                continue; // repeated line of a stream already open
+            }
+            $dgids = array();
+            $uncertain = false;
+            foreach ($gateways as $gw) {
+                if ($gw['callsign'] === $f['gateway'] && $gw['dgid'] !== null) {
+                    $dgids[(string)$gw['dgid']] = true;
+                    if (!empty($gw['uncertain'])) {
+                        $uncertain = true;
+                    }
+                }
+            }
+            $dgids = array_map('strval', array_keys($dgids));
+            if (count($dgids) === 0 && $f['sql'] > 0) {
+                // Gateway not seen yet: fall back to the DG-ID the radio asked for
+                $dgids = array((string)$f['sql']);
+                $uncertain = true;
+            }
+            if (count($dgids) > 1) {
+                $uncertain = true;
+            }
+            $streams[] = array(
+                'id'        => $id,
+                'callsign'  => $f['callsign'],
+                'target'    => $f['target'],
+                'gateway'   => $f['gateway'],
+                'start_ts'  => $ts,
+                'start'     => (int)strtotime($ts . ' UTC'),
+                'end'       => null,
+                'end_type'  => null,
+                'dgid'      => count($dgids) ? $dgids[0] : null,
+                'dgid_all'  => $dgids,
+                'uncertain' => $uncertain,
+                'legacy'    => ($id === null)
+            );
+            $open[$key] = count($streams) - 1;
+            continue;
+        }
+
+        // Stream end
+        if (isTransmissionEndLine($logLine) && !isNoiseLogLine($logLine)) {
+            $id = getLogStreamId($logLine);
+            $type = (strpos($msg, 'watchdog') !== false) ? 'WD' : 'TC';
+            if ($id !== null) {
+                closeLoggedStream($streams, $open, $id, $ts, $type);
+            } else {
+                foreach (array_keys($open) as $k) {
+                    if (strpos($k, 'L:') === 0) {
+                        closeLoggedStream($streams, $open, $k, $ts, $type);
+                    }
+                }
+            }
+        }
+    }
+    if ($mode === 'linked') {
+        $gateways = $pending;
+    }
+
+    $active = array();
+    $dgidByStream = array();
+    $hasDgid = false;
+    foreach ($streams as $i => $s) {
+        $age = $now - $s['start'];
+        $streams[$i]['active'] = ($s['end'] === null && $age >= 0 && $age <= TX_TIMEOUT);
+        if ($streams[$i]['active']) {
+            $active[] = $streams[$i];
+        }
+        if ($s['id'] !== null) {
+            $dgidByStream[$s['id']] = array($s['dgid'], $s['uncertain']);
+        }
+    }
+    foreach ($gateways as $gw) {
+        if ($gw['dgid'] !== null) {
+            $hasDgid = true;
+            break;
+        }
+    }
+    // most recent transmission first
+    usort($active, function ($a, $b) {
+        return $b['start'] - $a['start'];
+    });
+
+    return array(
+        'gateways'     => array_values($gateways),
+        'streams'      => $streams,
+        'active'       => $active,
+        'dgidByStream' => $dgidByStream,
+        'has_dgid'     => $hasDgid
+    );
+}
+
+/** Connected gateways (kept for backwards compatibility). */
+function getLinkedGateways($logLines) {
+    $state = getReflectorState($logLines);
+    return $state['gateways'];
+}
+
+/** Most recent active transmission (kept for backwards compatibility). */
+function getCurrentlyTXing($logLines) {
+    $state = getReflectorState($logLines);
+    if (count($state['active']) === 0) {
+        return null;
+    }
+    $s = $state['active'][0];
+    return array(
+        'timestamp' => convertTimezone($s['start_ts']),
+        'source'    => $s['callsign'],
+        'target'    => $s['target'],
+        'gateway'   => $s['gateway'],
+        'duration'  => max(0, time() - $s['start'])
+    );
+}
+
+/** Optional human readable name of a DG-ID (config: DGID_DESCRIPTIONS array). */
+function getDgidDescription($dgid) {
+    if ($dgid === null || !defined("DGID_DESCRIPTIONS")) {
+        return '';
+    }
+    $map = DGID_DESCRIPTIONS;
+    if (is_array($map) && isset($map[(string)intval($dgid)])) {
+        return (string)$map[(string)intval($dgid)];
+    }
+    return '';
+}
+
+/** Callsign ready for HTML output: GDPR mask, slashed zero, escaped. */
+function formatCallsignForDisplay($callsign) {
+    $c = (string)$callsign;
+    if (defined("GDPR") && GDPR) {
+        $c = substr($c, 0, 3) . "***";
+    }
+    return htmlspecialchars(str_replace("0", "Ø", $c), ENT_QUOTES, 'UTF-8');
+}
+
+/** QRZ.com link for a callsign, or null (never offered in GDPR mode). */
+function getQrzLink($callsign) {
+    if (defined("SHOWQRZ") && SHOWQRZ && !(defined("GDPR") && GDPR)
+        && $callsign !== "??????????" && !is_numeric($callsign)) {
+        return 'https://qrz.com/db/' . rawurlencode($callsign);
+    }
+    return null;
+}
+
+/** 88.1.2.3:42000 -> 88.1.2.***:42000 (only when SHOW_GATEWAY_IP is enabled). */
+function getGatewayIpDisplay($ipport) {
+    if (!defined("SHOW_GATEWAY_IP") || !SHOW_GATEWAY_IP) {
+        return '';
+    }
+    if (preg_match('/^(\d+\.\d+\.\d+)\.\d+(:\d+)?$/', $ipport, $m)) {
+        return $m[1] . '.***' . (isset($m[2]) ? $m[2] : '');
+    }
+    return '***';
+}
+
+/**
+ * Rooms view: for every DG-ID, the gateways connected to it, the users heard
+ * on it recently and the transmissions on the air right now.
+ * Note: the reflector only sees gateways and talkers, so a "user" is in a room
+ * when he has been heard on it (default window: the last hour).
+ */
+function getRoomsOverview($state, $now = null) {
+    if ($now === null) {
+        $now = time();
+    }
+    $window = defined("ROOM_USER_WINDOW") ? intval(ROOM_USER_WINDOW) : 3600;
+    $userLimit = defined("ROOM_USER_LIMIT") ? intval(ROOM_USER_LIMIT) : 15;
+    $rooms = array();
+    $ensure = function ($dgid) use (&$rooms) {
+        if (!isset($rooms[$dgid])) {
+            $rooms[$dgid] = array('dgid' => (string)$dgid, 'gateways' => array(), 'users' => array(), 'tx' => array());
+        }
+    };
+
+    foreach ($state['gateways'] as $gw) {
+        if ($gw['dgid'] === null) {
+            continue;
+        }
+        $ensure($gw['dgid']);
+        $rooms[$gw['dgid']]['gateways'][] = $gw;
+    }
+
+    $seen = array();
+    for ($i = count($state['streams']) - 1; $i >= 0; $i--) {
+        $s = $state['streams'][$i];
+        if ($s['dgid'] === null || ($now - $s['start']) > $window) {
+            continue;
+        }
+        if (isset($seen[$s['callsign']])) {
+            continue;
+        }
+        $seen[$s['callsign']] = true;
+        $ensure($s['dgid']);
+        if (count($rooms[$s['dgid']]['users']) < $userLimit) {
+            $rooms[$s['dgid']]['users'][] = $s;
+        }
+    }
+    foreach ($state['active'] as $s) {
+        if ($s['dgid'] === null) {
+            continue;
+        }
+        $ensure($s['dgid']);
+        $rooms[$s['dgid']]['tx'][] = $s;
+    }
+    uksort($rooms, function ($a, $b) {
+        return intval($a) - intval($b);
+    });
+    return array_values($rooms);
+}
+
+/**
+ * Everything the dashboard shows, already formatted for output (GDPR, QRZ,
+ * escaping, DG-ID names). Shared by index.php and api/dashboard_data.php.
+ */
+function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
+    if ($now === null) {
+        $now = time();
+    }
+    $state = getReflectorState($logLines, $now);
+    $reverseLogLines = $logLines;
+    array_multisort($reverseLogLines, SORT_DESC);
+    $lastHeard = getLastHeard($reverseLogLines, $state['dgidByStream']);
+
+    $dgInfo = function ($dgid, $uncertain) {
+        return array(
+            'dgid'             => $dgid,
+            'dgid_description' => htmlspecialchars(getDgidDescription($dgid), ENT_QUOTES, 'UTF-8'),
+            'dgid_uncertain'   => (bool)$uncertain
+        );
+    };
+    $streamItem = function ($s) use ($now, $dgInfo) {
+        $item = array(
+            'id'              => $s['id'],
+            'timestamp'       => convertTimezone($s['start_ts']),
+            'source'          => $s['callsign'],
+            'source_display'  => formatCallsignForDisplay($s['callsign']),
+            'target'          => htmlspecialchars($s['target'], ENT_QUOTES, 'UTF-8'),
+            'gateway'         => $s['gateway'],
+            'gateway_display' => formatCallsignForDisplay($s['gateway']),
+            'duration'        => max(0, $now - $s['start'])
+        );
+        $qrz = getQrzLink($s['callsign']);
+        if ($qrz !== null) {
+            $item['qrz_link'] = $qrz;
+        }
+        return array_merge($item, $dgInfo($s['dgid'], $s['uncertain']));
+    };
+
+    $payload = array(
+        'has_dgid'      => $state['has_dgid'],
+        'tx_status'     => null,
+        'tx_streams'    => array(),
+        'last_heard'    => array(),
+        'gateways'      => array(),
+        'gateway_count' => count($state['gateways']),
+        'rooms'         => array()
+    );
+
+    foreach ($state['active'] as $s) {
+        $payload['tx_streams'][] = $streamItem($s);
+    }
+    if (count($payload['tx_streams']) > 0) {
+        // legacy single-transmission field (most recent one)
+        $payload['tx_status'] = array_merge(array('is_transmitting' => true), $payload['tx_streams'][0]);
+    }
+
+    $limit = min($lastHeardLimit, count($lastHeard));
+    for ($i = 0; $i < $limit; $i++) {
+        $h = $lastHeard[$i];
+        $item = array(
+            'time'            => $h[0],
+            'callsign'        => $h[1],
+            'callsign_display'=> formatCallsignForDisplay($h[1]),
+            'target'          => htmlspecialchars($h[2], ENT_QUOTES, 'UTF-8'),
+            'gateway'         => $h[3],
+            'gateway_display' => formatCallsignForDisplay($h[3])
+        );
+        $qrz = getQrzLink($h[1]);
+        if ($qrz !== null) {
+            $item['qrz_link'] = $qrz;
+        }
+        $payload['last_heard'][] = array_merge($item, $dgInfo($h[5], $h[6]));
+    }
+
+    foreach ($state['gateways'] as $gw) {
+        $item = array(
+            'timestamp'        => convertTimezone($gw['connected'] !== null ? $gw['connected'] : $gw['timestamp']),
+            'callsign'         => $gw['callsign'],
+            'callsign_display' => formatCallsignForDisplay($gw['callsign']),
+            'fixed'            => ($gw['t_hold'] !== null && $gw['t_hold'] < 0),
+            'ip_display'       => htmlspecialchars(getGatewayIpDisplay($gw['ipport']), ENT_QUOTES, 'UTF-8')
+        );
+        $payload['gateways'][] = array_merge($item, $dgInfo($gw['dgid'], $gw['uncertain']));
+    }
+
+    if ($state['has_dgid']) {
+        foreach (getRoomsOverview($state, $now) as $room) {
+            $r = array(
+                'dgid'        => $room['dgid'],
+                'description' => htmlspecialchars(getDgidDescription($room['dgid']), ENT_QUOTES, 'UTF-8'),
+                'gateways'    => array(),
+                'users'       => array(),
+                'tx'          => array()
+            );
+            foreach ($room['gateways'] as $gw) {
+                $r['gateways'][] = array(
+                    'callsign_display' => formatCallsignForDisplay($gw['callsign']),
+                    'fixed'            => ($gw['t_hold'] !== null && $gw['t_hold'] < 0),
+                    'ip_display'       => htmlspecialchars(getGatewayIpDisplay($gw['ipport']), ENT_QUOTES, 'UTF-8')
+                );
+            }
+            foreach ($room['users'] as $u) {
+                $user = array(
+                    'callsign_display' => formatCallsignForDisplay($u['callsign']),
+                    'gateway_display'  => formatCallsignForDisplay($u['gateway']),
+                    'time'             => convertTimezone($u['start_ts']),
+                    'on_air'           => (bool)$u['active'],
+                    'dgid_uncertain'   => (bool)$u['uncertain']
+                );
+                $qrz = getQrzLink($u['callsign']);
+                if ($qrz !== null) {
+                    $user['qrz_link'] = $qrz;
+                }
+                $r['users'][] = $user;
+            }
+            foreach ($room['tx'] as $s) {
+                $r['tx'][] = $streamItem($s);
+            }
+            $payload['rooms'][] = $r;
+        }
+    }
+    return $payload;
 }
 
 function getSystemInfo() {

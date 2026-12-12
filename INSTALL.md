@@ -183,6 +183,35 @@ define("LAST_HEARD_FIRST", true);   // last heard above linked list
 define("SHOW_SYSTEM_INFO", false);  // hide uptime / load panel
 ```
 
+## pYSFReflector3: DG-ID rooms and multi-stream (`config/config.php`)
+
+When the reflector is pYSFReflector3 the dashboard detects DG-IDs from the reflector log
+(no collector or SQLite database needed) and automatically shows:
+
+- a **Rooms (DG-ID)** panel: gateways connected to each DG-ID, users heard on it and every
+  transmission on the air in that room;
+- one **TRANSMITTING** card per simultaneous stream (several DG-IDs can be talking at once);
+- a **DG-ID** column in *Connected Gateways* and *Last Heard*.
+
+All of this is hidden on the stock G4KLX YSFReflector, which has no DG-IDs.
+
+```php
+// Optional: names shown next to each DG-ID
+define("DGID_DESCRIPTIONS", array("9" => "Local_reflector", "22" => "MP_Italia", "31" => "MP_Sardegna"));
+define("ROOM_USER_WINDOW", 3600);   // seconds a user stays listed in a room after being heard (default 3600)
+define("ROOM_USER_LIMIT", 15);      // max users listed per room (default 15)
+define("SHOW_GATEWAY_IP", false);   // show gateway IP:port (last octet hidden) to tell same-callsign gateways apart
+```
+
+Notes:
+
+- The reflector only sees gateways and talkers, so a user appears in a room when he has been
+  heard on it, not while merely listening.
+- The log identifies a gateway by callsign only. If two gateways share a callsign **and** are on
+  different DG-IDs, a stream through them is shown with `?` until it can be told apart; the full
+  gateway list (every 2 minutes) corrects it.
+- Keep `FileLevel=1` (the default) or `0` in the `[Log]` section of `pysfreflector.ini`; level 2 hides the `Adding` / `Changed DG-ID` / transmission lines the dashboard reads.
+
 ## Support
 
 - Issues: https://github.com/ShaYmez/YSFReflector-Dashboard2/issues

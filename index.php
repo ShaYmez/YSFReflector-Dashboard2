@@ -28,19 +28,14 @@ if (!defined("TIMEZONE")) {
     define("TIMEZONE", "UTC");
 }
 
-$logLines = getYSFReflectorLog();
-
-$reverseLogLines = $logLines;
-array_multisort($reverseLogLines, SORT_DESC);
-$lastHeard = getLastHeard($reverseLogLines);
-
-$gateways = getLinkedGateways($logLines);
-$currentlyTXing = getCurrentlyTXing($logLines);
+$dash = buildDashboardPayload(getYSFReflectorLog());
+$gateways = $dash['gateways'];
+$hasDgid = $dash['has_dgid'];
 $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.0.3");
+define("VERSION", "2.1.0");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -116,56 +111,15 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             </div>
         </div>
 
-        <!-- Currently TXing Alert -->
-        <?php if ($currentlyTXing !== null) { ?>
-        <div id="tx-alert" class="card-glossy p-6 mb-8 border-2 border-red-500/50 animate-pulse">
-            <div class="flex items-center">
-                <div class="bg-red-500/30 p-4 rounded-xl mr-6">
-                    <svg class="w-12 h-12 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"></path>
-                    </svg>
-                </div>
-                <div class="flex-1">
-                    <div class="flex items-center mb-2">
-                        <span class="inline-block w-3 h-3 bg-red-500 rounded-full mr-3 animate-pulse"></span>
-                        <h2 class="text-3xl font-bold text-red-400">TRANSMITTING...</h2>
-                    </div>
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
-                        <div>
-                            <p class="text-white/60 text-sm uppercase tracking-wide">Callsign</p>
-                            <p id="tx-callsign" class="text-2xl font-bold text-white mt-1">
-                                <?php 
-                                if (defined("SHOWQRZ") && SHOWQRZ && $currentlyTXing['source'] !== "??????????" && !is_numeric($currentlyTXing['source'])) {
-                                    echo '<a target="_blank" href="https://qrz.com/db/'.htmlspecialchars($currentlyTXing['source'], ENT_QUOTES, 'UTF-8').'" class="text-blue-300 hover:text-blue-200 underline">'.htmlspecialchars(str_replace("0","Ø",$currentlyTXing['source']), ENT_QUOTES, 'UTF-8').'</a>';
-                                } else if (defined("GDPR") && GDPR) {
-                                    echo htmlspecialchars(str_replace("0","Ø",substr($currentlyTXing['source'],0,3)."***"), ENT_QUOTES, 'UTF-8');
-                                } else {
-                                    echo htmlspecialchars(str_replace("0","Ø",$currentlyTXing['source']), ENT_QUOTES, 'UTF-8');
-                                }
-                                ?>
-                            </p>
-                        </div>
-                        <div>
-                            <p class="text-white/60 text-sm uppercase tracking-wide">Target</p>
-                            <p id="tx-target" class="text-2xl font-bold text-white mt-1"><?php echo htmlspecialchars($currentlyTXing['target'], ENT_QUOTES, 'UTF-8'); ?></p>
-                        </div>
-                        <div>
-                            <p class="text-white/60 text-sm uppercase tracking-wide">Via Gateway</p>
-                            <p id="tx-gateway" class="text-2xl font-bold text-white mt-1">
-                                <?php 
-                                if (defined("GDPR") && GDPR) {
-                                    echo htmlspecialchars(str_replace("0","Ø",substr($currentlyTXing['gateway'],0,3)."***"), ENT_QUOTES, 'UTF-8');
-                                } else {
-                                    echo htmlspecialchars(str_replace("0","Ø",$currentlyTXing['gateway']), ENT_QUOTES, 'UTF-8');
-                                }
-                                ?>
-                            </p>
-                        </div>
-                    </div>
-                </div>
+        <!-- Currently TXing Alert: one card per simultaneous transmission (filled by JS) -->
+        <div id="tx-alert" class="card-glossy p-6 mb-8 border-2 border-red-500/50" style="display:none">
+            <div class="flex items-center mb-4">
+                <span class="inline-block w-3 h-3 bg-red-500 rounded-full mr-3 animate-pulse"></span>
+                <h2 class="text-3xl font-bold text-red-400">TRANSMITTING...</h2>
+                <span id="tx-count" class="ml-4 px-3 py-1 rounded-full bg-red-500/20 text-red-300 text-sm font-semibold"></span>
             </div>
+            <div id="tx-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
         </div>
-        <?php } ?>
 
         <!-- System Stats Grid -->
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -234,6 +188,18 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             </div>
         </div>
 
+        <!-- Rooms (DG-ID): gateways, users heard and live transmissions per room (pYSFReflector3) -->
+        <div id="rooms-section" class="card-glossy p-6 mb-8" style="display:none">
+            <h2 class="text-2xl font-bold mb-6 flex items-center">
+                <svg class="w-6 h-6 mr-3 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                </svg>
+                Rooms (DG-ID)
+            </h2>
+            <div id="rooms-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+            <p class="text-xs text-white/50 mt-4">Users are listed in the room where they were last heard (last hour). <span class="text-amber-300">?</span> = the DG-ID could not be told apart (several gateways share the callsign).</p>
+        </div>
+
         <?php ob_start(); ?>
         <!-- Main Content Grid -->
         <div class="grid grid-cols-1 <?php echo $showSystemInfo ? 'lg:grid-cols-2' : ''; ?> gap-8 mb-8">
@@ -251,25 +217,11 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                             <tr>
                                 <th>Time (<?php echo TIMEZONE;?>)</th>
                                 <th>Callsign</th>
+                                <th id="gateways-th-dgid" style="<?php echo $hasDgid ? '' : 'display:none'; ?>">DG-ID</th>
                             </tr>
                         </thead>
                         <tbody id="gateways-table-body">
-                            <?php
-                            if (count($gateways) > 0) {
-                                foreach ($gateways as $gateway) {
-                                    echo "<tr>";
-                                    echo "<td>".htmlspecialchars(convertTimezone($gateway['timestamp']), ENT_QUOTES, 'UTF-8')."</td>";
-                                    if (defined("GDPR") && GDPR) {
-                                        echo "<td>".htmlspecialchars(str_replace("0","Ø",substr($gateway['callsign'],0,3)."***"), ENT_QUOTES, 'UTF-8')."</td>";
-                                    } else {
-                                        echo "<td>".htmlspecialchars(str_replace("0","Ø",$gateway['callsign']), ENT_QUOTES, 'UTF-8')."</td>";
-                                    }
-                                    echo "</tr>";
-                                }
-                            } else {
-                                echo "<tr><td colspan='2' class='text-center text-white/60'>No gateways connected</td></tr>";
-                            }
-                            ?>
+                            <tr><td colspan="3" class="text-center text-white/60">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -332,41 +284,11 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                             <th>Callsign</th>
                             <th>Target</th>
                             <th>Gateway</th>
+                            <th id="last-heard-th-dgid" style="<?php echo $hasDgid ? '' : 'display:none'; ?>">DG-ID</th>
                         </tr>
                     </thead>
                     <tbody id="last-heard-table-body">
-                        <?php
-                        if (count($lastHeard) > 0) {
-                            foreach ($lastHeard as $heard) {
-                                echo "<tr>";
-                                echo "<td>".htmlspecialchars($heard[0], ENT_QUOTES, 'UTF-8')."</td>";
-                                
-                                // Callsign with QRZ link if enabled
-                                if (defined("SHOWQRZ") && SHOWQRZ && $heard[1] !== "??????????" && !is_numeric($heard[1])) {
-                                    echo "<td><a target=\"_blank\" href=\"https://qrz.com/db/".htmlspecialchars($heard[1], ENT_QUOTES, 'UTF-8')."\" class=\"text-blue-400 hover:text-blue-300 underline\">".htmlspecialchars(str_replace("0","Ø",$heard[1]), ENT_QUOTES, 'UTF-8')."</a></td>";
-                                } else {
-                                    if (defined("GDPR") && GDPR) {
-                                        echo "<td>".htmlspecialchars(str_replace("0","Ø",substr($heard[1],0,3)."***"), ENT_QUOTES, 'UTF-8')."</td>";
-                                    } else {
-                                        echo "<td>".htmlspecialchars(str_replace("0","Ø",$heard[1]), ENT_QUOTES, 'UTF-8')."</td>";
-                                    }
-                                }
-                                
-                                echo "<td>".htmlspecialchars($heard[2], ENT_QUOTES, 'UTF-8')."</td>";
-                                
-                                // Gateway callsign
-                                if (defined("GDPR") && GDPR) {
-                                    echo "<td>".htmlspecialchars(str_replace("0","Ø",substr($heard[3],0,3)."***"), ENT_QUOTES, 'UTF-8')."</td>";
-                                } else {
-                                    echo "<td>".htmlspecialchars(str_replace("0","Ø",$heard[3]), ENT_QUOTES, 'UTF-8')."</td>";
-                                }
-                                
-                                echo "</tr>";
-                            }
-                        } else {
-                            echo "<tr><td colspan='4' class='text-center text-white/60'>No activity recorded</td></tr>";
-                        }
-                        ?>
+                        <tr><td colspan="5" class="text-center text-white/60">Loading...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -399,12 +321,190 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
         </div>
     </div>
     
-    <!-- JavaScript for full dashboard live updates -->
+    <!-- Live dashboard: first render from the server payload, then refreshed every 5 seconds -->
     <script>
-        // Update dashboard every 5 seconds for fully responsive, real-time updates
-        let lastTxState = <?php echo $currentlyTXing !== null ? 'true' : 'false'; ?>;
-        let lastTxCallsign = <?php echo $currentlyTXing !== null ? '"' . addslashes($currentlyTXing['source']) . '"' : 'null'; ?>;
-        
+        // Same payload that api/dashboard_data.php returns (already escaped/GDPR-filtered server side)
+        const initialDashboard = <?php echo json_encode($dash, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+        function fmtDuration(sec) {
+            sec = Math.max(0, parseInt(sec, 10) || 0);
+            return Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2);
+        }
+
+        function dgBadge(item) {
+            if (item.dgid === null || item.dgid === undefined) {
+                return '<span class="text-white/40">-</span>';
+            }
+            let html = '<span class="inline-flex items-center gap-2"><span class="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 font-semibold">' +
+                item.dgid + (item.dgid_uncertain ? '<span class="text-amber-300" title="DG-ID not certain: several gateways share this callsign">?</span>' : '') + '</span>';
+            if (item.dgid_description) {
+                html += '<span class="text-white/70 text-sm">' + item.dgid_description + '</span>';
+            }
+            return html + '</span>';
+        }
+
+        function callsignHtml(display, qrzLink) {
+            if (qrzLink) {
+                return '<a target="_blank" rel="noopener noreferrer" href="' + qrzLink + '" class="text-blue-300 hover:text-blue-200 underline">' + display + '</a>';
+            }
+            return display;
+        }
+
+        // One card per transmission on the air (several can be active at the same time)
+        function renderTx(streams) {
+            const alertEl = document.getElementById('tx-alert');
+            if (!alertEl) return;
+            if (!streams || streams.length === 0) {
+                alertEl.style.display = 'none';
+                return;
+            }
+            alertEl.style.display = 'block';
+            document.getElementById('tx-count').textContent = streams.length > 1 ? streams.length + ' simultaneous' : '';
+
+            let html = '';
+            streams.forEach(tx => {
+                html += '<div class="rounded-xl bg-red-500/10 border border-red-500/30 p-4">';
+                html += '<div class="flex items-center justify-between">';
+                html += '<p class="text-white/60 text-xs uppercase tracking-wide">Callsign</p>';
+                html += (tx.dgid !== null && tx.dgid !== undefined) ? dgBadge(tx) : '';
+                html += '</div>';
+                html += '<p class="text-2xl font-bold text-white mt-1">' + callsignHtml(tx.source_display, tx.qrz_link) + '</p>';
+                html += '<div class="grid grid-cols-2 gap-2 mt-3">';
+                html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Target</p><p class="font-semibold">' + tx.target + '</p></div>';
+                html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Via Gateway</p><p class="font-semibold">' + tx.gateway_display + '</p></div>';
+                html += '</div>';
+                html += '<p class="text-sm text-red-300 mt-2">On air ' + fmtDuration(tx.duration) + '</p>';
+                html += '</div>';
+            });
+            document.getElementById('tx-list').innerHTML = html;
+        }
+
+        // Rooms: who is connected and who is talking, per DG-ID
+        function renderRooms(rooms, hasDgid) {
+            const section = document.getElementById('rooms-section');
+            if (!section) return;
+            if (!hasDgid) {
+                section.style.display = 'none';
+                return;
+            }
+            section.style.display = 'block';
+            const grid = document.getElementById('rooms-grid');
+            if (!rooms || rooms.length === 0) {
+                grid.innerHTML = '<p class="text-white/60">No active rooms</p>';
+                return;
+            }
+
+            let html = '';
+            rooms.forEach(room => {
+                const onAir = room.tx.length > 0;
+                html += '<div class="rounded-xl p-4 border ' + (onAir ? 'border-red-500/60 bg-red-500/10' : 'border-white/15 bg-white/5') + '">';
+                html += '<div class="flex items-start justify-between mb-3"><div>';
+                html += '<p class="text-2xl font-bold">DG-ID ' + room.dgid + '</p>';
+                if (room.description) {
+                    html += '<p class="text-sm text-white/60">' + room.description + '</p>';
+                }
+                html += '</div><span class="px-2 py-1 rounded-full text-xs font-semibold bg-blue-500/20 text-blue-300">' +
+                    room.gateways.length + (room.gateways.length === 1 ? ' gateway' : ' gateways') + '</span></div>';
+
+                // Every transmission currently on the air in this room
+                room.tx.forEach(tx => {
+                    html += '<div class="flex items-center justify-between rounded-lg bg-red-500/20 px-3 py-2 mb-2">';
+                    html += '<div class="flex items-center min-w-0"><span class="inline-block w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></span>';
+                    html += '<span class="font-bold">' + callsignHtml(tx.source_display, tx.qrz_link) + '</span>';
+                    html += '<span class="text-white/60 text-sm ml-2 truncate">&rarr; ' + tx.target + ' via ' + tx.gateway_display + '</span></div>';
+                    html += '<span class="text-sm text-red-300 ml-2">' + fmtDuration(tx.duration) + '</span></div>';
+                });
+
+                html += '<p class="text-xs uppercase tracking-wide text-white/50 mt-3 mb-1">Gateways</p><div class="flex flex-wrap gap-2">';
+                if (room.gateways.length === 0) {
+                    html += '<span class="text-white/40 text-sm">none connected</span>';
+                }
+                room.gateways.forEach(gw => {
+                    html += '<span class="px-2 py-1 rounded-md bg-white/10 text-sm">' + gw.callsign_display;
+                    if (gw.fixed) html += ' <span class="text-purple-300 text-xs">FIXED</span>';
+                    if (gw.ip_display) html += ' <span class="text-white/40 text-xs">' + gw.ip_display + '</span>';
+                    html += '</span>';
+                });
+                html += '</div>';
+
+                html += '<p class="text-xs uppercase tracking-wide text-white/50 mt-3 mb-1">Users heard</p>';
+                if (room.users.length === 0) {
+                    html += '<p class="text-white/40 text-sm">nobody heard recently</p>';
+                } else {
+                    html += '<ul class="space-y-1">';
+                    room.users.forEach(u => {
+                        html += '<li class="flex items-center justify-between text-sm"><span>';
+                        if (u.on_air) html += '<span class="inline-block w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></span>';
+                        html += callsignHtml(u.callsign_display, u.qrz_link);
+                        if (u.dgid_uncertain) html += '<span class="text-amber-300" title="DG-ID not certain">?</span>';
+                        html += ' <span class="text-white/40">via ' + u.gateway_display + '</span></span>';
+                        html += '<span class="text-white/50">' + String(u.time).substring(11) + '</span></li>';
+                    });
+                    html += '</ul>';
+                }
+                html += '</div>';
+            });
+            grid.innerHTML = html;
+        }
+
+        function setColumnVisible(id, visible) {
+            const el = document.getElementById(id);
+            if (el) el.style.display = visible ? '' : 'none';
+        }
+
+        function renderGateways(gateways, hasDgid) {
+            const tbody = document.getElementById('gateways-table-body');
+            if (!tbody) return;
+            setColumnVisible('gateways-th-dgid', hasDgid);
+
+            if (gateways.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="' + (hasDgid ? 3 : 2) + '" class="text-center text-white/60">No gateways connected</td></tr>';
+                return;
+            }
+            let html = '';
+            gateways.forEach(gateway => {
+                html += '<tr><td>' + gateway.timestamp + '</td><td>' + gateway.callsign_display;
+                if (gateway.fixed) html += ' <span class="ml-2 px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-xs">FIXED</span>';
+                if (gateway.ip_display) html += ' <span class="ml-2 text-white/40 text-xs">' + gateway.ip_display + '</span>';
+                html += '</td>';
+                if (hasDgid) html += '<td>' + dgBadge(gateway) + '</td>';
+                html += '</tr>';
+            });
+            tbody.innerHTML = html;
+        }
+
+        function renderLastHeard(lastHeard, hasDgid) {
+            const tbody = document.getElementById('last-heard-table-body');
+            if (!tbody) return;
+            setColumnVisible('last-heard-th-dgid', hasDgid);
+
+            if (lastHeard.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="' + (hasDgid ? 5 : 4) + '" class="text-center text-white/60">No activity recorded</td></tr>';
+                return;
+            }
+            let html = '';
+            lastHeard.forEach(heard => {
+                html += '<tr><td>' + heard.time + '</td>';
+                html += '<td>' + callsignHtml(heard.callsign_display, heard.qrz_link) + '</td>';
+                html += '<td>' + heard.target + '</td><td>' + heard.gateway_display + '</td>';
+                if (hasDgid) html += '<td>' + dgBadge(heard) + '</td>';
+                html += '</tr>';
+            });
+            tbody.innerHTML = html;
+        }
+
+        function renderDashboard(data) {
+            const hasDgid = !!data.has_dgid;
+            renderTx(data.tx_streams);
+            renderRooms(data.rooms, hasDgid);
+
+            const gatewayCountEl = document.getElementById('gateway-count');
+            if (gatewayCountEl) gatewayCountEl.textContent = data.gateway_count;
+
+            renderGateways(data.gateways, hasDgid);
+            renderLastHeard(data.last_heard, hasDgid);
+        }
+
         function updateDashboard() {
             fetch('api/dashboard_data.php')
                 .then(response => response.json())
@@ -413,170 +513,14 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                         console.error('Dashboard update failed:', data.error);
                         return;
                     }
-                    
-                    // Update TX Status
-                    updateTxStatus(data.tx_status);
-                    
-                    // Update Gateway Count
-                    const gatewayCountEl = document.getElementById('gateway-count');
-                    if (gatewayCountEl) {
-                        gatewayCountEl.textContent = data.gateway_count;
-                    }
-                    
-                    // Update Gateways Table
-                    updateGatewaysTable(data.gateways);
-                    
-                    // Update Last Heard Table
-                    updateLastHeardTable(data.last_heard);
+                    renderDashboard(data);
                 })
                 .catch(error => {
                     console.error('Error fetching dashboard data:', error);
                 });
         }
-        
-        function updateTxStatus(txData) {
-            const txAlert = document.getElementById('tx-alert');
-            
-            if (txData && txData.is_transmitting) {
-                // Transmission is active
-                if (!lastTxState) {
-                    // New transmission started - show alert
-                    if (txAlert) {
-                        txAlert.style.display = 'block';
-                        txAlert.classList.add('animate-pulse');
-                    } else {
-                        // TX alert doesn't exist, create it dynamically
-                        createTxAlert(txData);
-                    }
-                } else {
-                    // Update existing TX display
-                    updateTxDisplay(txData);
-                }
-                lastTxState = true;
-                lastTxCallsign = txData.source;
-            } else {
-                // No transmission
-                if (lastTxState && txAlert) {
-                    // Transmission ended - hide alert
-                    txAlert.style.display = 'none';
-                }
-                lastTxState = false;
-                lastTxCallsign = null;
-            }
-        }
-        
-        function createTxAlert(data) {
-            // Create TX alert element dynamically if it doesn't exist
-            const container = document.querySelector('.container');
-            const statsGrid = document.querySelector('.grid.grid-cols-1.md\\:grid-cols-2');
-            
-            if (!container || !statsGrid) return;
-            
-            const txAlertHTML = `
-                <div id="tx-alert" class="card-glossy p-6 mb-8 border-2 border-red-500/50 animate-pulse">
-                    <div class="flex items-center">
-                        <div class="bg-red-500/30 p-4 rounded-xl mr-6">
-                            <svg class="w-12 h-12 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"></path>
-                            </svg>
-                        </div>
-                        <div class="flex-1">
-                            <div class="flex items-center mb-2">
-                                <span class="inline-block w-3 h-3 bg-red-500 rounded-full mr-3 animate-pulse"></span>
-                                <h2 class="text-3xl font-bold text-red-400">TRANSMITTING...</h2>
-                            </div>
-                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
-                                <div>
-                                    <p class="text-white/60 text-sm uppercase tracking-wide">Callsign</p>
-                                    <p id="tx-callsign" class="text-2xl font-bold text-white mt-1"></p>
-                                </div>
-                                <div>
-                                    <p class="text-white/60 text-sm uppercase tracking-wide">Target</p>
-                                    <p id="tx-target" class="text-2xl font-bold text-white mt-1"></p>
-                                </div>
-                                <div>
-                                    <p class="text-white/60 text-sm uppercase tracking-wide">Via Gateway</p>
-                                    <p id="tx-gateway" class="text-2xl font-bold text-white mt-1"></p>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            `;
-            
-            statsGrid.insertAdjacentHTML('beforebegin', txAlertHTML);
-            updateTxDisplay(data);
-        }
-        
-        function updateTxDisplay(data) {
-            const callsignEl = document.getElementById('tx-callsign');
-            if (callsignEl) {
-                if (data.qrz_link) {
-                    callsignEl.innerHTML = '<a target="_blank" href="' + data.qrz_link + '" class="text-blue-300 hover:text-blue-200 underline">' + data.source_display + '</a>';
-                } else {
-                    callsignEl.textContent = data.source_display;
-                }
-            }
-            
-            const targetEl = document.getElementById('tx-target');
-            if (targetEl) {
-                targetEl.textContent = data.target;
-            }
-            
-            const gatewayEl = document.getElementById('tx-gateway');
-            if (gatewayEl) {
-                gatewayEl.textContent = data.gateway_display;
-            }
-        }
-        
-        function updateGatewaysTable(gateways) {
-            const tbody = document.getElementById('gateways-table-body');
-            if (!tbody) return;
-            
-            if (gateways.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="2" class="text-center text-white/60">No gateways connected</td></tr>';
-                return;
-            }
-            
-            let html = '';
-            gateways.forEach(gateway => {
-                html += '<tr>';
-                html += '<td>' + gateway.timestamp + '</td>';
-                html += '<td>' + gateway.callsign_display + '</td>';
-                html += '</tr>';
-            });
-            tbody.innerHTML = html;
-        }
-        
-        function updateLastHeardTable(lastHeard) {
-            const tbody = document.getElementById('last-heard-table-body');
-            if (!tbody) return;
-            
-            if (lastHeard.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="4" class="text-center text-white/60">No activity recorded</td></tr>';
-                return;
-            }
-            
-            let html = '';
-            lastHeard.forEach(heard => {
-                html += '<tr>';
-                html += '<td>' + heard.time + '</td>';
-                
-                // Callsign with optional QRZ link
-                if (heard.qrz_link) {
-                    html += '<td><a target="_blank" href="' + heard.qrz_link + '" class="text-blue-400 hover:text-blue-300 underline">' + heard.callsign_display + '</a></td>';
-                } else {
-                    html += '<td>' + heard.callsign_display + '</td>';
-                }
-                
-                html += '<td>' + heard.target + '</td>';
-                html += '<td>' + heard.gateway_display + '</td>';
-                html += '</tr>';
-            });
-            tbody.innerHTML = html;
-        }
-        
-        // Start updating dashboard every 5 seconds for full real-time experience
+
+        renderDashboard(initialDashboard);
         setInterval(updateDashboard, 5000);
     </script>
 </body>

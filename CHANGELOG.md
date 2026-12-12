@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-12
+
+### Added
+- **pYSFReflector3 DG-ID support** — DG-ID of every gateway, stream and last-heard entry, read from the
+  reflector log (`Adding ... DG-ID`, `Changed DG-ID`, `Back to Home`, and the extended "Currently linked" list).
+- **Rooms (DG-ID) panel** — per DG-ID: connected gateways (FIXED badge for static links), users heard
+  recently and live transmissions. Optional names via `DGID_DESCRIPTIONS`.
+- **Simultaneous transmissions** — streams are tracked by their stream id, so several talkers on different
+  DG-IDs are shown at the same time (one card each). `api/dashboard_data.php` gains `tx_streams`, `rooms`
+  and `has_dgid`; `tx_status` is kept for compatibility.
+- Optional `SHOW_GATEWAY_IP`, `ROOM_USER_WINDOW`, `ROOM_USER_LIMIT`.
+
+### Fixed
+- **Connected Gateways merged stations with the same callsign** — gateways are now identified by IP:port, so two
+  stations (hotspot + repeater, bridges, several ports) with the same callsign are listed as two entries.
+- Connected gateways now follow `Adding` / `Removing` events between full lists instead of waiting for the next list.
+- A reflector restart of pYSFReflector (`Starting pYSFReflector`) now clears the gateway list.
+- Gateway/last-heard names are HTML-escaped and QRZ links are URL-encoded (the callsign comes from the network).
+- In GDPR mode QRZ links no longer expose the full callsign.
+
+### Changed
+- `index.php` and the API share one payload builder (`buildDashboardPayload()`), so the first render and the live
+  updates can no longer differ.
+
+---
+
 ## [2.0.3] - 2026-08-20
 
 ### Added
