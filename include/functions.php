@@ -204,7 +204,11 @@ function getHeardList($logLines, $dgidByStream = array(), $geoByStream = array()
         if (!isYSFTransmissionLine($logLine)) {
             if (isTransmissionEndLine($logLine)) {
                 $txend = substr($logLine, 3, 19);
-                $dttxend = new DateTime($txend);
+                try {
+                    $dttxend = new DateTime($txend);
+                } catch (Exception $e) {
+                    $dttxend = "";
+                }
             }
             continue;
         }
@@ -216,9 +220,13 @@ function getHeardList($logLines, $dgidByStream = array(), $geoByStream = array()
         if ($fromPos !== false && $toPos !== false && $atPos !== false && $toPos > $fromPos && $atPos > $toPos) {
             $duration = "transmitting";
             $timestamp = substr($logLine, 3, 19);
-            $dttimestamp = new DateTime($timestamp);
-            if ($dttxend !== "") {
-                $duration = $dttimestamp->diff($dttxend)->format("%s");
+            try {
+                $dttimestamp = new DateTime($timestamp);
+                if ($dttxend !== "") {
+                    $duration = $dttimestamp->diff($dttxend)->format("%s");
+                }
+            } catch (Exception $e) {
+                $duration = "";
             }
 
             $callsign = trim(substr($logLine, $fromPos + FROM_KEYWORD_OFFSET, $toPos - $fromPos - TO_KEYWORD_OFFSET));
@@ -416,7 +424,66 @@ function parseAprsLink($link) {
  * 'local_dgid' => ..., 'names' => dgid => name)
  * or null when not available.
  */
-function getCollectorData() {
+/** Stream ids written in the log, as integers (leading zeros stripped). */
+function logStreamIds($logLines) {
+    $ids = array();
+    foreach ($logLines as $logLine) {
+        $id = getLogStreamId($logLine);
+        if ($id !== null) {
+            $ids[intval($id)] = true;
+        }
+    }
+    return array_keys($ids);
+}
+
+/**
+ * WHERE clauses for the collector. Open streams, plus the ids that appear in this log,
+ * in chunks so a long day does not load the whole history table.
+ */
+function collectorWhereClauses($streamIds) {
+    $wheres = array("status IN ('TX', 'TB')");
+    if (!is_array($streamIds)) {
+        return $wheres;
+    }
+    foreach (array_chunk($streamIds, 400) as $chunk) {
+        if (count($chunk) === 0) {
+            continue;
+        }
+        $wheres[] = 'stream_id IN (' . implode(',', array_map('intval', $chunk)) . ')';
+    }
+    return $wheres;
+}
+
+function sqlite3CollectRows($db, $columns, $wheres) {
+    $rows = array();
+    foreach ($wheres as $where) {
+        $res = $db->query('SELECT ' . $columns . ' FROM streams WHERE ' . $where);
+        if (!($res instanceof SQLite3Result)) {
+            throw new RuntimeException('collector3 query returned no result');
+        }
+        while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
+            $rows[] = $row;
+        }
+        $res->finalize();
+    }
+    return $rows;
+}
+
+function pdoCollectRows($pdo, $columns, $wheres) {
+    $rows = array();
+    foreach ($wheres as $where) {
+        $stmt = $pdo->query('SELECT ' . $columns . ' FROM streams WHERE ' . $where);
+        if ($stmt === false) {
+            throw new RuntimeException('collector3 query returned no result');
+        }
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $rows[] = $row;
+        }
+    }
+    return $rows;
+}
+
+function getCollectorData($streamIds = null) {
     static $cache = false;
     if ($cache !== false) {
         return $cache;
@@ -439,33 +506,42 @@ function getCollectorData() {
         return null;
     }
     if (!is_readable($file)) {
-        $GLOBALS['collector_status'] = 'database not readable by the web server user (' . $file . ')';
+        $GLOBALS['collector_status'] = 'database not readable by the web server user';
+        error_log('YSFReflector-Dashboard collector3 not readable: ' . $file);
         return null;
     }
-    $sql = "SELECT stream_id, status, call, gw, dgid, gid_desc, latitude, longitude, aprs FROM streams";
-    $sqlBasic = "SELECT stream_id, status, call, gw, dgid, gid_desc FROM streams"; // older databases
+    $columnsFull = 'stream_id, status, call, gw, dgid, gid_desc, latitude, longitude, aprs';
+    $columnsBasic = 'stream_id, status, call, gw, dgid, gid_desc'; // older databases
+    $wheres = collectorWhereClauses($streamIds);
     $localDgid = null;
     $rows = array();
     try {
         if (class_exists('SQLite3')) {
             $db = new SQLite3($file, SQLITE3_OPEN_READONLY);
-            $db->busyTimeout(500);
-            $res = @$db->query($sql);
-            if (!$res) {
-                $res = $db->query($sqlBasic);
+            $db->enableExceptions(true);
+            $db->busyTimeout(1500);
+            try {
+                $rows = sqlite3CollectRows($db, $columnsFull, $wheres);
+            } catch (Exception $e) {
+                $rows = sqlite3CollectRows($db, $columnsBasic, $wheres);
             }
-            while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
-                $rows[] = $row;
+            try {
+                $localDgid = $db->querySingle("SELECT dgid_loc FROM reflector LIMIT 1");
+            } catch (Exception $e) {
+                $localDgid = null;
             }
-            $localDgid = @$db->querySingle("SELECT dgid_loc FROM reflector LIMIT 1");
             $db->close();
         } elseif (class_exists('PDO') && in_array('sqlite', PDO::getAvailableDrivers())) {
-            $pdo = new PDO('sqlite:' . $file);
-            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $pdoOptions = array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION);
+            if (defined('PDO::SQLITE_ATTR_OPEN_FLAGS') && defined('PDO::SQLITE_OPEN_READONLY')) {
+                $pdoOptions[PDO::SQLITE_ATTR_OPEN_FLAGS] = PDO::SQLITE_OPEN_READONLY;
+            }
+            $pdo = new PDO('sqlite:' . $file, null, null, $pdoOptions);
+            $pdo->exec('PRAGMA busy_timeout = 1500');
             try {
-                $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+                $rows = pdoCollectRows($pdo, $columnsFull, $wheres);
             } catch (Exception $e) {
-                $rows = $pdo->query($sqlBasic)->fetchAll(PDO::FETCH_ASSOC);
+                $rows = pdoCollectRows($pdo, $columnsBasic, $wheres);
             }
             try {
                 $localDgid = $pdo->query("SELECT dgid_loc FROM reflector LIMIT 1")->fetchColumn();
@@ -476,23 +552,30 @@ function getCollectorData() {
             $GLOBALS['collector_status'] = 'PHP sqlite3 extension missing (sudo apt install php-sqlite3)';
             return null;
         }
-    } catch (Exception $e) {
-        $GLOBALS['collector_status'] = 'database error: ' . $e->getMessage();
+    } catch (Throwable $e) {
+        if (isset($db) && $db instanceof SQLite3) {
+            $db->close();
+        }
+        error_log('YSFReflector-Dashboard collector3: ' . $e->getMessage());
+        $GLOBALS['collector_status'] = 'database error (see the web server error log)';
         return null;
     }
     $streams = array();
     $open = array();
     $names = array();
     foreach ($rows as $row) {
-        // the column has INTEGER affinity: '0001234' is stored as 1234
+        // A stream can match both the open-status clause and the id list. Keep one row.
+        // The column has INTEGER affinity: '0001234' is stored as 1234.
         $streams[intval($row['stream_id'])] = $row;
-        if ($row['status'] === 'TX') {
-            $open[trim((string)$row['call']) . '|' . trim((string)$row['gw'])][] = $row;
-        }
         $dg = trim((string)$row['dgid']);
         $desc = trim((string)$row['gid_desc']);
         if ($dg !== '' && ctype_digit($dg) && $desc !== '' && $desc !== 'not assigned') {
             $names[(string)intval($dg)] = $desc;
+        }
+    }
+    foreach ($streams as $row) {
+        if ($row['status'] === 'TX') {
+            $open[trim((string)$row['call']) . '|' . trim((string)$row['gw'])][] = $row;
         }
     }
 
@@ -640,7 +723,9 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                         $newest = $k;
                     }
                 }
-                if ($newest !== null && (strtotime($ts . ' UTC') - strtotime($gateways[$newest]['connected'] . ' UTC')) <= 30) {
+                $eventAt = logStampToUnix($ts);
+                $connectedAt = ($newest !== null) ? logStampToUnix($gateways[$newest]['connected']) : false;
+                if ($newest !== null && $eventAt !== false && $connectedAt !== false && ($eventAt - $connectedAt) <= 30) {
                     $gateways[$newest]['dgid'] = $to;
                 } else {
                     foreach ($cands as $k) {
@@ -691,7 +776,13 @@ function getReflectorState($logLines, $now = null, $collector = null) {
             $id = getLogStreamId($logLine);
             $key = ($id !== null) ? $id : 'L:' . $f['callsign'];
             if (isset($open[$key])) {
-                continue; // repeated line of a stream already open
+                // Another data line for a stream that is still open. The 180s window
+                // is measured from the latest line, not from the start of the QSO.
+                $heard = logStampToUnix($ts);
+                if ($heard !== false) {
+                    $streams[$open[$key]]['heard'] = $heard;
+                }
+                continue;
             }
             $dgids = array();
             $uncertain = false;
@@ -718,7 +809,8 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 'target'    => $f['target'],
                 'gateway'   => $f['gateway'],
                 'start_ts'  => $ts,
-                'start'     => (int)strtotime($ts . ' UTC'),
+                'start'     => (($startUnix = logStampToUnix($ts)) === false) ? 0 : $startUnix,
+                'heard'     => ($startUnix === false) ? 0 : $startUnix,
                 'end'       => null,
                 'end_type'  => null,
                 // several candidate DG-IDs (same-callsign gateways) and no collector data: do not guess
@@ -783,8 +875,17 @@ function getReflectorState($logLines, $now = null, $collector = null) {
             $streams[$i]['aprs'] = parseAprsLink(isset($row['aprs']) ? $row['aprs'] : '');
             $dg = trim((string)$row['dgid']);
             if ($dg !== '' && $dg[0] === '-') {
-                // pYSF3 reports a stream of the reflector's local room as -<gateway id>, not as a DG-ID
-                $dg = ($collector['local_dgid'] !== null) ? $collector['local_dgid'] : '';
+                // pYSF3 reports a stream of the reflector's local room as -<gateway id>, not as a DG-ID.
+                // Without a local DG-ID, drop the log's guess so it is not shown as the exact room.
+                if ($collector['local_dgid'] !== null) {
+                    $dg = $collector['local_dgid'];
+                } else {
+                    $streams[$i]['dgid'] = null;
+                    $streams[$i]['dgid_all'] = array();
+                    $streams[$i]['uncertain'] = true;
+                    $streams[$i]['exact'] = false;
+                    $dg = '';
+                }
             }
             if ($dg !== '' && ctype_digit($dg)) {
                 $streams[$i]['dgid'] = (string)intval($dg);
@@ -792,9 +893,12 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 $streams[$i]['uncertain'] = false;
                 $streams[$i]['exact'] = true;
             }
-            if ($s['end'] === null && $row['status'] !== 'TX' && $row['status'] !== 'TB') {
+            if ($s['end'] === null && ($row['status'] === 'TX' || $row['status'] === 'TB')) {
+                $streams[$i]['collector_open'] = true;
+            } elseif ($s['end'] === null) {
                 $streams[$i]['end'] = $s['start_ts'];
                 $streams[$i]['end_type'] = $row['status'];
+                $streams[$i]['collector_open'] = false;
             }
         }
     }
@@ -804,8 +908,10 @@ function getReflectorState($logLines, $now = null, $collector = null) {
     $geoByStream = array();
     $hasDgid = false;
     foreach ($streams as $i => $s) {
-        $age = $now - $s['start'];
-        $streams[$i]['active'] = ($s['end'] === null && $age >= 0 && $age <= TX_TIMEOUT);
+        $last = isset($s['heard']) ? $s['heard'] : $s['start'];
+        $quiet = $now - $last;
+        $fresh = ($s['end'] === null && $quiet >= 0 && $quiet <= TX_TIMEOUT);
+        $streams[$i]['active'] = $fresh || (!empty($s['collector_open']) && $s['end'] === null);
         if ($streams[$i]['active']) {
             $active[] = $streams[$i];
         }
@@ -877,13 +983,18 @@ function getDgidDescription($dgid) {
     return '';
 }
 
-/** Callsign ready for HTML output: GDPR mask, slashed zero, escaped. */
-function formatCallsignForDisplay($callsign) {
+/** Callsign for JSON. GDPR mode keeps only the masked form, so the raw callsign is not in the response. */
+function callsignForApi($callsign) {
     $c = (string)$callsign;
     if (defined("GDPR") && GDPR) {
-        $c = substr($c, 0, 3) . "***";
+        return substr($c, 0, 3) . "***";
     }
-    return htmlspecialchars(str_replace("0", "Ø", $c), ENT_QUOTES, 'UTF-8');
+    return $c;
+}
+
+/** Callsign ready for HTML output: GDPR mask, slashed zero, escaped. */
+function formatCallsignForDisplay($callsign) {
+    return htmlspecialchars(str_replace("0", "Ø", callsignForApi($callsign)), ENT_QUOTES, 'UTF-8');
 }
 
 /** QRZ.com link for a callsign, or null (never offered in GDPR mode). */
@@ -964,7 +1075,7 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
     if ($now === null) {
         $now = time();
     }
-    $state = getReflectorState($logLines, $now, getCollectorData());
+    $state = getReflectorState($logLines, $now, getCollectorData(logStreamIds($logLines)));
     $reverseLogLines = $logLines;
     array_multisort($reverseLogLines, SORT_DESC);
     $lastHeard = getLastHeard($reverseLogLines, $state['dgidByStream'], $state['geoByStream']);
@@ -980,10 +1091,10 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         $item = array(
             'id'              => $s['id'],
             'timestamp'       => convertTimezone($s['start_ts']),
-            'source'          => $s['callsign'],
+            'source'          => callsignForApi($s['callsign']),
             'source_display'  => formatCallsignForDisplay($s['callsign']),
             'target'          => htmlspecialchars($s['target'], ENT_QUOTES, 'UTF-8'),
-            'gateway'         => $s['gateway'],
+            'gateway'         => callsignForApi($s['gateway']),
             'gateway_display' => formatCallsignForDisplay($s['gateway']),
             'duration'        => max(0, $now - $s['start'])
         );
@@ -1019,10 +1130,10 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         $h = $lastHeard[$i];
         $item = array(
             'time'            => $h[0],
-            'callsign'        => $h[1],
+            'callsign'        => callsignForApi($h[1]),
             'callsign_display'=> formatCallsignForDisplay($h[1]),
             'target'          => htmlspecialchars($h[2], ENT_QUOTES, 'UTF-8'),
-            'gateway'         => $h[3],
+            'gateway'         => callsignForApi($h[3]),
             'gateway_display' => formatCallsignForDisplay($h[3])
         );
         $qrz = getQrzLink($h[1]);
@@ -1032,9 +1143,9 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         $payload['last_heard'][] = array_merge($item, $dgInfo($h[5], $h[6]), getGeoFields($h[7], $h[8], $h[9]));
     }
 
-    // Which gateway connections are transmitting. With the gateway address written by a patched reflector it is
-    // exact. Otherwise only the callsign (and the DG-ID, when known) is available, so several connections that
-    // match are all candidates: they are marked "1 of N" instead of claiming that all of them transmit.
+    // Which gateway connections are transmitting. A patched reflector's "Gateway address" line is exact.
+    // Otherwise match callsign and DG-ID. Several connections in that same room are "1 of N".
+    // An unknown DG-ID marks a gateway only when that callsign has a single connection.
     $onAirOf = array();
     foreach ($state['active'] as $act) {
         $cands = array();
@@ -1046,12 +1157,24 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
             }
         }
         if (count($cands) === 0) {
+            $sameCall = array();
             foreach ($state['gateways'] as $idx => $gw) {
-                if ($gw['callsign'] !== $act['gateway']) {
-                    continue;
+                if ($gw['callsign'] === $act['gateway']) {
+                    $sameCall[] = $idx;
                 }
-                if ($act['dgid'] === null || $gw['dgid'] === null || $gw['dgid'] === $act['dgid']) {
-                    $cands[] = $idx;
+            }
+            if ($act['dgid'] === null) {
+                if (count($sameCall) === 1) {
+                    $cands = $sameCall;
+                }
+            } else {
+                foreach ($sameCall as $idx) {
+                    if ($state['gateways'][$idx]['dgid'] === $act['dgid']) {
+                        $cands[] = $idx;
+                    }
+                }
+                if (count($cands) === 0 && count($sameCall) === 1) {
+                    $cands = $sameCall;
                 }
             }
         }
@@ -1066,7 +1189,7 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
             'on_air'           => $onAir,
             'on_air_of'        => $onAir ? $onAirOf[$gwIndex] : 0,
             'timestamp'        => convertTimezone($gw['connected'] !== null ? $gw['connected'] : $gw['timestamp']),
-            'callsign'         => $gw['callsign'],
+            'callsign'         => callsignForApi($gw['callsign']),
             'callsign_display' => formatCallsignForDisplay($gw['callsign']),
             'fixed'            => ($gw['t_hold'] !== null && $gw['t_hold'] < 0),
             'ip_display'       => htmlspecialchars(getGatewayIpDisplay($gw['ipport']), ENT_QUOTES, 'UTF-8')

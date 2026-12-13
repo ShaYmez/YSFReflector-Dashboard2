@@ -336,7 +336,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
         </div>
     </div>
 
-    <!-- Live dashboard: first render from the server payload, then refreshed every 5 seconds -->
+    <!-- Live dashboard: first render from the server payload, then refreshed on LIVE_REFRESH_SECONDS -->
     <script>
         // Same payload that api/dashboard_data.php returns (already escaped/GDPR-filtered server side)
         const initialDashboard = <?php echo json_encode($dash, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;

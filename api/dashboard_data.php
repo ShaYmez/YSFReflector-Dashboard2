@@ -11,7 +11,7 @@
  *   has_dgid       true when the reflector reports DG-IDs (pYSFReflector3)
  *   tx_streams     every transmission on the air right now (several can be active at once)
  *   tx_status      legacy field: the most recent of tx_streams, or null
- *   rooms          per DG-ID: connected gateways, users heard recently, active transmissions
+ *   dgid_rooms     rooms named in DGID_DESCRIPTIONS, with on_air when a stream is in that room
  *   gateways       connected gateways (one entry per IP:port, even with the same callsign)
  *   last_heard     last heard list, with DG-ID per entry
  */

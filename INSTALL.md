@@ -184,7 +184,11 @@ browser tab is hidden.
 ```php
 define("LAST_HEARD_FIRST", true);   // last heard above linked list
 define("SHOW_SYSTEM_INFO", false);  // hide uptime / load panel
+define("LOG_TIMEZONE", "Europe/London"); // zone of the timestamps in the reflector log
+define("TIMEZONE", "Europe/London");     // zone shown on the dashboard
 ```
+
+`LOG_TIMEZONE` is the clock the reflector writes. `TIMEZONE` is only the clock on the page. A new setup sets both to the timezone you pick. An existing config that calls `date_default_timezone_set('UTC')` and does not define `LOG_TIMEZONE` still reads the log as UTC. Re-running `setup.php` keeps defines the wizard does not own, and rewrites the options above from the form.
 
 ## pYSFReflector3: DG-ID and multi-stream (`config/config.php`)
 
@@ -261,7 +265,8 @@ seen in the full list that the reflector writes every 120 seconds.
 
 The dashboard still works from the log (`Adding`, `Changed DG-ID`, the periodic gateway list). A transmission
 through a callsign that is connected on several DG-IDs is then shown with `-` instead of a guessed DG-ID,
-and none of the gateways with that callsign is marked ON AIR (it cannot be told which one is talking). Keep `FileLevel=1` (or `0`) in the `[Log]` section of
+and none of those gateways is marked ON AIR. A callsign with only one connection is marked ON AIR.
+Keep `FileLevel=1` (or `0`) in the `[Log]` section of
 `pysfreflector.ini` so those lines are written.
 
 ## Support

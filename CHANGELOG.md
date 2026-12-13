@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Unknown DG-ID no longer marks every same-callsign gateway ON AIR. A single connection is still marked; several connections are marked only when the room matches (`1 of N` in that room).
+- A locked, missing-table, or unreadable `collector3.db` no longer takes the dashboard down. The collector query is limited to open streams and the stream ids in the current log, and the database is opened read-only.
+- Log stamps follow `LOG_TIMEZONE` (or the PHP default timezone) instead of a hardcoded UTC suffix.
+- GDPR mode omits the raw callsign from the JSON as well as from the page.
+- Saving `setup.php` again keeps the pYSFReflector3 options and any define the wizard does not own.
+- A transmission longer than 180 seconds stays on the air while data lines are still arriving, or while collector3 still marks the stream TX. The 180 second window is from the latest data line.
+- Collector rows that match both the open-stream query and the log id list are kept once, so a log line without a stream id can still take the exact DG-ID.
+- A negative collector DG-ID with no known local room no longer keeps the log's guessed room as if it were exact.
+- The PDO collector connection uses the same 1500 ms busy timeout as SQLite3.
+
 ## [2.1.7] - 2026-12-13
 
 ### Added
