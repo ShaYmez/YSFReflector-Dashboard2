@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.7] - 2026-12-13
+
+### Added
+- **DG-ID Rooms** block (number and name of each room), shown only when `DGID_DESCRIPTIONS` is defined in `config/config.php`.
+
+### Fixed
+- **Connected Gateways showed the wrong room for up to 2 minutes** after a gateway connected and chose its room with an options
+  packet (`Static DG-ID (n) via Options for ...`). That line is now followed in real time; with several connections of
+  the same callsign it applies to the newest one.
+- ON AIR badge no longer wraps onto two lines.
+
+---
+
 ## [2.1.6] - 2026-12-13
 
 ### Added

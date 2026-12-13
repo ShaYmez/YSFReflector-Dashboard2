@@ -240,6 +240,23 @@ If the radio sends GPS data, `collector3` stores it and the dashboard shows a **
 window only when clicked) and an **APRS** link (when APRS is enabled in the reflector) in the live card and in Last Heard.
 Nothing is loaded from OpenStreetMap until the button is pressed. In GDPR mode positions and APRS links are never shown.
 
+### DG-ID Rooms block
+
+If `DGID_DESCRIPTIONS` is defined, a **DG-ID Rooms** block lists every room with its number and name (a red dot marks a
+room with a transmission on the air). If the option is not defined the block is not shown.
+
+```php
+define("DGID_DESCRIPTIONS", array("15" => "test", "44" => "Chiriqui-Link", "22" => "Panama"));
+```
+
+### How fast Connected Gateways updates
+
+The list follows the reflector log line by line (connections, disconnections, room changes), so it changes as fast as the
+rest of the page (`LIVE_REFRESH_SECONDS`, there is no separate setting). Two delays come from the reflector itself and
+cannot be shortened from the dashboard: a gateway that disappears without disconnecting is removed by the reflector
+after 60 seconds, and a change the reflector makes without writing it in the log (reload of the home DG-ID file) is only
+seen in the full list that the reflector writes every 120 seconds.
+
 ### Without collector3 (log only)
 
 The dashboard still works from the log (`Adding`, `Changed DG-ID`, the periodic gateway list). A transmission

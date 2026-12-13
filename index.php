@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.6");
+define("VERSION", "2.1.7");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -253,6 +253,17 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             </div>
             <?php } ?>
         </div>
+
+        <!-- DG-ID Rooms: names from DGID_DESCRIPTIONS (shown only when that option is defined) -->
+        <div id="dgid-rooms-section" class="card-glossy p-6 mb-8" style="display:none">
+            <h2 class="text-2xl font-bold mb-6 flex items-center">
+                <svg class="w-6 h-6 mr-3 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+                </svg>
+                DG-ID Rooms
+            </h2>
+            <div id="dgid-rooms-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3"></div>
+        </div>
         <?php $listsHtml = ob_get_clean(); ?>
 
         <?php ob_start(); ?>
@@ -431,6 +442,26 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             document.getElementById('tx-list').innerHTML = html;
         }
 
+        // DG-ID Rooms: number and name of every room defined in DGID_DESCRIPTIONS
+        function renderDgidRooms(rooms) {
+            const section = document.getElementById('dgid-rooms-section');
+            if (!section) return;
+            if (!rooms || rooms.length === 0) {
+                section.style.display = 'none';
+                return;
+            }
+            section.style.display = 'block';
+            let html = '';
+            rooms.forEach(room => {
+                html += '<div class="flex items-center rounded-xl px-3 py-2 border ' + (room.on_air ? 'border-red-500/60 bg-red-500/10' : 'border-white/15 bg-white/5') + '">';
+                html += '<span class="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 font-semibold mr-3">' + room.dgid + '</span>';
+                html += '<span class="font-medium truncate">' + room.name + '</span>';
+                if (room.on_air) html += '<span class="ml-auto inline-block w-2 h-2 bg-red-500 rounded-full animate-pulse"></span>';
+                html += '</div>';
+            });
+            document.getElementById('dgid-rooms-grid').innerHTML = html;
+        }
+
         function setColumnVisible(id, visible) {
             const el = document.getElementById(id);
             if (el) el.style.display = visible ? '' : 'none';
@@ -452,8 +483,8 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 html += gateway.callsign_display;
                 if (gateway.on_air) {
                     html += (gateway.on_air_of > 1)
-                        ? ' <span class="ml-2 px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs" title="Several connections share this callsign and DG-ID; the reflector does not say which one is transmitting">ON AIR &middot; 1 of ' + gateway.on_air_of + '</span>'
-                        : ' <span class="ml-2 px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-xs">ON AIR</span>';
+                        ? ' <span class="ml-2 px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs whitespace-nowrap" title="Several connections share this callsign and DG-ID; the reflector does not say which one is transmitting">ON AIR &middot; 1 of ' + gateway.on_air_of + '</span>'
+                        : ' <span class="ml-2 px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-xs whitespace-nowrap">ON AIR</span>';
                 }
                 if (gateway.fixed) html += ' <span class="ml-2 px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-xs">FIXED</span>';
                 if (gateway.ip_display) html += ' <span class="ml-2 text-white/40 text-xs">' + gateway.ip_display + '</span>';
@@ -490,6 +521,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
         function renderDashboard(data) {
             const hasDgid = !!data.has_dgid;
             renderTx(data.tx_streams);
+            renderDgidRooms(data.dgid_rooms);
 
             const gatewayCountEl = document.getElementById('gateway-count');
             if (gatewayCountEl) gatewayCountEl.textContent = data.gateway_count;

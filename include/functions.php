@@ -620,6 +620,36 @@ function getReflectorState($logLines, $now = null, $collector = null) {
             }
             continue;
         }
+        // "Static DG-ID (44) via Options for GW": the gateway chose its room with an options packet, normally
+        // a moment after it connected. The log has no IP, so with several connections of the same callsign it
+        // belongs to the newest one.
+        if (preg_match('/^Static DG-ID \((\d+)\) via Options for (\S+)/', $msg, $m)) {
+            $to = (string)intval($m[1]);
+            $cands = array();
+            foreach ($gateways as $k => $gw) {
+                if ($gw['callsign'] === $m[2]) {
+                    $cands[] = $k;
+                }
+            }
+            if (count($cands) === 1) {
+                $gateways[$cands[0]]['dgid'] = $to;
+            } elseif (count($cands) > 1) {
+                $newest = null;
+                foreach ($cands as $k) {
+                    if ($gateways[$k]['connected'] !== null && ($newest === null || $gateways[$k]['connected'] > $gateways[$newest]['connected'])) {
+                        $newest = $k;
+                    }
+                }
+                if ($newest !== null && (strtotime($ts . ' UTC') - strtotime($gateways[$newest]['connected'] . ' UTC')) <= 30) {
+                    $gateways[$newest]['dgid'] = $to;
+                } else {
+                    foreach ($cands as $k) {
+                        $gateways[$k]['uncertain'] = true;
+                    }
+                }
+            }
+            continue;
+        }
         if (preg_match('/^Changed DG-ID for (\S+)\s+from (\d+) to (\d+)/', $msg, $m)) {
             applyGatewayDgidChange($gateways, $m[1], $m[2], $m[3]);
             continue;
@@ -876,6 +906,40 @@ function getGatewayIpDisplay($ipport) {
     return '***';
 }
 
+/**
+ * Rooms named in DGID_DESCRIPTIONS (config). Empty when the option is not defined.
+ * on_air = a transmission is active on that DG-ID right now.
+ */
+function getDgidRooms($state) {
+    $rooms = array();
+    if (!defined("DGID_DESCRIPTIONS") || !is_array(DGID_DESCRIPTIONS)) {
+        return $rooms;
+    }
+    $busy = array();
+    foreach ($state['active'] as $act) {
+        if ($act['dgid'] !== null) {
+            $busy[$act['dgid']] = true;
+        }
+    }
+    foreach (DGID_DESCRIPTIONS as $dgid => $name) {
+        $dgid = (string)intval($dgid);
+        if ($dgid === '0' || trim((string)$name) === '') {
+            continue;
+        }
+        $label = trim((string)$name);
+        if (preg_match('/^.{1,40}/us', $label, $cut)) { // at most 40 characters, without needing mbstring
+            $label = $cut[0];
+        }
+        $rooms[intval($dgid)] = array(
+            'dgid'   => $dgid,
+            'name'   => htmlspecialchars($label, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'on_air' => isset($busy[$dgid])
+        );
+    }
+    ksort($rooms);
+    return array_values($rooms);
+}
+
 /** Position / APRS fields for the payload (never exposed in GDPR mode). */
 function getGeoFields($lat, $lon, $aprs) {
     $out = array();
@@ -938,6 +1002,7 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         'gateways'      => array(),
         'gateway_count' => count($state['gateways']),
         'dgid_source'   => $state['source'],
+        'dgid_rooms'    => getDgidRooms($state),
         'collector_status' => getCollectorStatus()
     );
 
