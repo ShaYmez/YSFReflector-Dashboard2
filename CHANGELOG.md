@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.6] - 2026-12-13
+
+### Added
+- **Position map**: Map button (OpenStreetMap, loaded on click) and APRS link for transmissions with GPS, in the live card and in
+  Last Heard (new *Map* column, shown only when there is something to show). Read from `latitude`, `longitude`, `aprs` of
+  `collector3.db`; invalid positions (999) are ignored; hidden in GDPR mode. Older databases without those columns keep working.
+- **Exact gateway for same-callsign connections**: optional `Gateway address` line for pYSFReflector3 (`pYSFReflector3-gateway-address.patch`).
+  With it, only the connection (IP:port) that transmits is marked ON AIR, and the DG-ID is exact even without collector3.
+
+### Changed
+- Without that line, several connections that match the transmission (same callsign and DG-ID) are marked `ON AIR · 1 of N`
+  instead of all being shown as transmitting.
+
+---
+
 ## [2.1.5] - 2026-12-13
 
 ### Added

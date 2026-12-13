@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.5");
+define("VERSION", "2.1.6");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -273,6 +273,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                             <th>Target</th>
                             <th>Gateway</th>
                             <th id="last-heard-th-dgid" style="<?php echo $hasDgid ? '' : 'display:none'; ?>">DG-ID</th>
+                            <th id="last-heard-th-map" style="display:none">Map</th>
                         </tr>
                     </thead>
                     <tbody id="last-heard-table-body">
@@ -312,6 +313,18 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
         </div>
     </div>
     
+    <!-- Position map (OpenStreetMap embed, loaded only when a Map button is clicked) -->
+    <div id="map-modal" style="display:none" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div class="card-glossy w-full max-w-3xl p-4" style="background:rgba(15,23,42,0.97)">
+            <div class="flex items-center justify-between mb-3">
+                <h3 id="map-title" class="text-xl font-bold"></h3>
+                <button type="button" id="map-close" class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20">&times; Close</button>
+            </div>
+            <iframe id="map-frame" title="Position" class="w-full rounded-lg border border-white/20" style="height:60vh" loading="lazy" referrerpolicy="no-referrer"></iframe>
+            <p class="mt-3 text-sm"><a id="map-open" target="_blank" rel="noopener noreferrer" class="text-blue-300 hover:text-blue-200 underline">Open larger map</a></p>
+        </div>
+    </div>
+
     <!-- Live dashboard: first render from the server payload, then refreshed every 5 seconds -->
     <script>
         // Same payload that api/dashboard_data.php returns (already escaped/GDPR-filtered server side)
@@ -340,6 +353,44 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             }
             return display;
         }
+
+        // Position (GPS) and APRS buttons; position map opens in a modal
+        function geoButtons(item) {
+            let html = '';
+            if (item.lat !== undefined && item.lon !== undefined) {
+                html += '<button type="button" class="map-btn px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/30" data-lat="' +
+                    Number(item.lat) + '" data-lon="' + Number(item.lon) + '" data-title="' + (item.source_display || item.callsign_display || '') + '">Map</button>';
+            }
+            if (item.aprs_link) {
+                html += ' <a target="_blank" rel="noopener noreferrer" href="' + item.aprs_link + '" class="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 text-xs font-semibold hover:bg-blue-500/30">APRS</a>';
+            }
+            return html;
+        }
+
+        function openMap(lat, lon, title) {
+            if (!isFinite(lat) || !isFinite(lon)) return;
+            const dx = 0.02, dy = 0.012;
+            document.getElementById('map-title').innerHTML = title;
+            document.getElementById('map-frame').src = 'https://www.openstreetmap.org/export/embed.html?bbox=' +
+                (lon - dx).toFixed(5) + ',' + (lat - dy).toFixed(5) + ',' + (lon + dx).toFixed(5) + ',' + (lat + dy).toFixed(5) + '&layer=mapnik&marker=' + lat + ',' + lon;
+            document.getElementById('map-open').href = 'https://www.openstreetmap.org/?mlat=' + lat + '&mlon=' + lon + '#map=14/' + lat + '/' + lon;
+            document.getElementById('map-modal').style.display = 'flex';
+        }
+
+        function closeMap() {
+            document.getElementById('map-modal').style.display = 'none';
+            document.getElementById('map-frame').src = 'about:blank';
+        }
+
+        document.addEventListener('click', e => {
+            const btn = e.target.closest('.map-btn');
+            if (btn) {
+                openMap(parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon), btn.dataset.title || '');
+            } else if (e.target.id === 'map-modal' || e.target.closest('#map-close')) {
+                closeMap();
+            }
+        });
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMap(); });
 
         // One card per transmission on the air (several can be active at the same time)
         function renderTx(streams) {
@@ -372,6 +423,8 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Target</p><p class="font-semibold">' + tx.target + '</p></div>';
                 html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Via Gateway</p><p class="font-semibold">' + tx.gateway_display + '</p></div>';
                 html += '</div>';
+                const txGeo = geoButtons(tx);
+                if (txGeo) html += '<div class="mt-2 flex gap-2">' + txGeo + '</div>';
                 html += '<p class="text-sm text-red-300 mt-2">On air <span class="tx-dur" data-sec="' + (parseInt(tx.duration, 10) || 0) + '" data-at="' + Date.now() + '">' + fmtDuration(tx.duration) + '</span></p>';
                 html += '</div>';
             });
@@ -397,7 +450,11 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 html += '<tr' + (gateway.on_air ? ' class="bg-red-500/10"' : '') + '><td>' + gateway.timestamp + '</td><td>';
                 if (gateway.on_air) html += '<span class="inline-block w-2 h-2 bg-red-500 rounded-full mr-2 animate-pulse"></span>';
                 html += gateway.callsign_display;
-                if (gateway.on_air) html += ' <span class="ml-2 px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-xs">ON AIR</span>';
+                if (gateway.on_air) {
+                    html += (gateway.on_air_of > 1)
+                        ? ' <span class="ml-2 px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs" title="Several connections share this callsign and DG-ID; the reflector does not say which one is transmitting">ON AIR &middot; 1 of ' + gateway.on_air_of + '</span>'
+                        : ' <span class="ml-2 px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-xs">ON AIR</span>';
+                }
                 if (gateway.fixed) html += ' <span class="ml-2 px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-xs">FIXED</span>';
                 if (gateway.ip_display) html += ' <span class="ml-2 text-white/40 text-xs">' + gateway.ip_display + '</span>';
                 html += '</td>';
@@ -410,10 +467,12 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
         function renderLastHeard(lastHeard, hasDgid) {
             const tbody = document.getElementById('last-heard-table-body');
             if (!tbody) return;
+            const hasMap = lastHeard.some(h => h.lat !== undefined || h.aprs_link);
             setColumnVisible('last-heard-th-dgid', hasDgid);
+            setColumnVisible('last-heard-th-map', hasMap);
 
             if (lastHeard.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="' + (hasDgid ? 5 : 4) + '" class="text-center text-white/60">No activity recorded</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="' + (4 + (hasDgid ? 1 : 0) + (hasMap ? 1 : 0)) + '" class="text-center text-white/60">No activity recorded</td></tr>';
                 return;
             }
             let html = '';
@@ -422,6 +481,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 html += '<td>' + callsignHtml(heard.callsign_display, heard.qrz_link) + '</td>';
                 html += '<td>' + heard.target + '</td><td>' + heard.gateway_display + '</td>';
                 if (hasDgid) html += '<td>' + dgBadge(heard) + '</td>';
+                if (hasMap) html += '<td>' + geoButtons({lat: heard.lat, lon: heard.lon, aprs_link: heard.aprs_link, source_display: heard.callsign_display}) + '</td>';
                 html += '</tr>';
             });
             tbody.innerHTML = html;

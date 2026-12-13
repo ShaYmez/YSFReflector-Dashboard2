@@ -218,6 +218,28 @@ Requirements:
   `config/config.php`, `local=` in the `[DGID]` section of `pysfreflector.ini` (the one set in the dashboard config, or the one next to the database). If the footer says `local DG-ID unknown`,
   set `LOCAL_DGID`.
 
+### Two connections with the same callsign (and the same room)
+
+The reflector log and the collector only carry the **callsign** of the gateway a transmission came through, not its
+IP:port. When two connections share callsign and DG-ID the dashboard cannot know which one is talking, so both are marked
+`ON AIR · 1 of 2` (never "both are transmitting").
+
+To make it exact, add one log line to pYSFReflector3 (`YSFReflector`, right after the `Received data from` line; also in
+`pYSFReflector3-gateway-address.patch`):
+
+```python
+printlog(1, '<' + str(tx[5]).zfill(7) + '> Gateway address ' + str(gw_tx[0]) + ':' + str(gw_tx[1]))
+```
+
+Restart the reflector. The dashboard reads that line and marks exactly the connection (IP:port) that is transmitting;
+it also gives the exact DG-ID in log-only mode. The line is optional and harmless for other tools.
+
+### Position (GPS) and APRS
+
+If the radio sends GPS data, `collector3` stores it and the dashboard shows a **Map** button (OpenStreetMap, opened in a
+window only when clicked) and an **APRS** link (when APRS is enabled in the reflector) in the live card and in Last Heard.
+Nothing is loaded from OpenStreetMap until the button is pressed. In GDPR mode positions and APRS links are never shown.
+
 ### Without collector3 (log only)
 
 The dashboard still works from the log (`Adding`, `Changed DG-ID`, the periodic gateway list). A transmission

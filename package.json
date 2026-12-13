@@ -1,6 +1,6 @@
 {
   "name": "ysfreflector-dashboard2",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "description": "Modern YSFReflector Dashboard for YSFReflector & pYSFReflector",
   "scripts": {
     "build:css": "npx tailwindcss -i ./src/styles.css -o ./assets/css/output.css --minify",
