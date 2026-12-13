@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.5] - 2026-12-13
+
+### Added
+- `LIVE_REFRESH_SECONDS` option (default 2 s, was a fixed 5 s; minimum 1).
+- "On air" timers count every second between refreshes.
+
+### Changed
+- A new request starts only after the previous one finished (no piling up on a slow server), and polling pauses while the
+  tab is hidden and resumes immediately when it is shown again.
+
+---
+
 ## [2.1.4] - 2026-12-13
 
 ### Changed

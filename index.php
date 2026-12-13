@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.4");
+define("VERSION", "2.1.5");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -372,7 +372,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Target</p><p class="font-semibold">' + tx.target + '</p></div>';
                 html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Via Gateway</p><p class="font-semibold">' + tx.gateway_display + '</p></div>';
                 html += '</div>';
-                html += '<p class="text-sm text-red-300 mt-2">On air ' + fmtDuration(tx.duration) + '</p>';
+                html += '<p class="text-sm text-red-300 mt-2">On air <span class="tx-dur" data-sec="' + (parseInt(tx.duration, 10) || 0) + '" data-at="' + Date.now() + '">' + fmtDuration(tx.duration) + '</span></p>';
                 html += '</div>';
             });
             document.getElementById('tx-list').innerHTML = html;
@@ -438,8 +438,18 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             renderLastHeard(data.last_heard, hasDgid);
         }
 
+        // Refresh period in milliseconds (config: define("LIVE_REFRESH_SECONDS", 2);  default 2, minimum 1)
+        const refreshMs = <?php echo (int)round(max(1, (float)(defined('LIVE_REFRESH_SECONDS') ? LIVE_REFRESH_SECONDS : 2)) * 1000); ?>;
+        let refreshTimer = null;
+
+        function scheduleUpdate() {
+            clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(updateDashboard, refreshMs);
+        }
+
+        // The next request starts only when the previous one finished, so a slow server never piles up requests
         function updateDashboard() {
-            fetch('api/dashboard_data.php')
+            fetch('api/dashboard_data.php', { cache: 'no-store' })
                 .then(response => response.json())
                 .then(data => {
                     if (!data.success) {
@@ -450,11 +460,31 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 })
                 .catch(error => {
                     console.error('Error fetching dashboard data:', error);
+                })
+                .finally(() => {
+                    if (!document.hidden) scheduleUpdate();
                 });
         }
 
+        // "On air" timers keep counting every second between two refreshes
+        setInterval(() => {
+            document.querySelectorAll('.tx-dur').forEach(el => {
+                const elapsed = Math.floor((Date.now() - parseInt(el.dataset.at, 10)) / 1000);
+                el.textContent = fmtDuration(parseInt(el.dataset.sec, 10) + elapsed);
+            });
+        }, 1000);
+
+        // Hidden tab: stop polling; refresh immediately when it becomes visible again
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                clearTimeout(refreshTimer);
+            } else {
+                updateDashboard();
+            }
+        });
+
         renderDashboard(initialDashboard);
-        setInterval(updateDashboard, 5000);
+        scheduleUpdate();
     </script>
 </body>
 </html>

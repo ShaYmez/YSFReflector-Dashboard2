@@ -176,7 +176,10 @@ sudo git config --global --add safe.directory /var/www/html/YSFReflector-Dashboa
 
 ## Layout options (`config/config.php`)
 
-Live tables refresh every 5 seconds in the browser (`REFRESHAFTER` is unused).
+The page refreshes itself in the browser every 2 seconds by default (`REFRESHAFTER` is unused). Change it with
+`define("LIVE_REFRESH_SECONDS", 1);` (minimum 1; decimals like `1.5` work). Each refresh reads the log and the collector
+database on the server, so on a busy reflector with a very large log keep it at 2 or more. Polling pauses while the
+browser tab is hidden.
 
 ```php
 define("LAST_HEARD_FIRST", true);   // last heard above linked list
