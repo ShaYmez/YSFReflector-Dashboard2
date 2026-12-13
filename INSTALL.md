@@ -197,7 +197,7 @@ that ships with pYSFReflector3 records every stream with its exact DG-ID in `col
 matches those records with the stream id written in the log, so the DG-ID is exact.
 
 ```php
-define("COLLECTOR_DB", "/opt/pysfreflector/collector3.db");   // default path, only needed if different
+define("COLLECTOR_DB", "/opt/pYSFReflector3/collector3.db");   // only needed if the database is somewhere else
 // Optional: room names (if missing, the names set in collector3.py are used)
 define("DGID_DESCRIPTIONS", array("9" => "Local_reflector", "22" => "MP_Italia", "31" => "MP_Sardegna"));
 define("SHOW_GATEWAY_IP", false);   // show gateway IP:port (last octet hidden) to tell same-callsign gateways apart
@@ -212,7 +212,7 @@ Requirements:
   If it says `log only`, the text in brackets tells why (file not found, not readable, PHP sqlite3 missing, ...).
 - **Local room:** transmissions in the reflector's local DG-ID are reported by pYSF3 with a negative number. The dashboard
   translates it with the local DG-ID, taken in this order from: the collector database, `define("LOCAL_DGID", 15);` in
-  `config/config.php`, `local=` in the `[DGID]` section of `pysfreflector.ini`. If the footer says `local DG-ID unknown`,
+  `config/config.php`, `local=` in the `[DGID]` section of `pysfreflector.ini` (the one set in the dashboard config, or the one next to the database). If the footer says `local DG-ID unknown`,
   set `LOCAL_DGID`.
 
 ### Without collector3 (log only)

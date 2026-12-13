@@ -400,9 +400,19 @@ function getCollectorData() {
     }
     $cache = null;
     $GLOBALS['collector_status'] = 'ok';
-    $file = defined("COLLECTOR_DB") ? COLLECTOR_DB : '/opt/pysfreflector/collector3.db';
-    if (!is_string($file) || $file === '' || !file_exists($file)) {
-        $GLOBALS['collector_status'] = 'database not found (' . $file . ')';
+    // COLLECTOR_DB if set, otherwise the usual install folders of pYSFReflector3 (first one that exists)
+    $candidates = defined("COLLECTOR_DB")
+        ? array(COLLECTOR_DB)
+        : array('/opt/pYSFReflector3/collector3.db', '/opt/pysfreflector/collector3.db');
+    $file = '';
+    foreach ($candidates as $candidate) {
+        if (is_string($candidate) && $candidate !== '' && file_exists($candidate)) {
+            $file = $candidate;
+            break;
+        }
+    }
+    if ($file === '') {
+        $GLOBALS['collector_status'] = 'database not found (tried ' . implode(', ', array_map('strval', $candidates)) . ')';
         return null;
     }
     if (!is_readable($file)) {
@@ -455,7 +465,7 @@ function getCollectorData() {
         }
     }
 
-    // DG-ID of the reflector's local room: collector db, then config, then pysfreflector.ini [DGID] local
+    // DG-ID of the reflector's local room: collector db, then config, then the dashboard's ini setting
     $local = (is_scalar($localDgid) && ctype_digit(trim((string)$localDgid))) ? (string)intval($localDgid) : null;
     if ($local === null && defined("LOCAL_DGID") && ctype_digit((string)LOCAL_DGID)) {
         $local = (string)intval(LOCAL_DGID);
@@ -464,6 +474,18 @@ function getCollectorData() {
         $ini = getConfigItem("DGID", "local", getYSFReflectorConfig());
         if (is_string($ini) && ctype_digit(trim($ini))) {
             $local = (string)intval($ini);
+        }
+    }
+    // ... and the pysfreflector.ini that lives next to the collector database
+    if ($local === null) {
+        foreach (array(dirname($file) . '/pysfreflector.ini', dirname($file) . '/pYSFReflector.ini') as $iniFile) {
+            if (is_readable($iniFile)) {
+                $ini = @parse_ini_file($iniFile, true);
+                if (is_array($ini) && isset($ini['DGID']['local']) && ctype_digit(trim((string)$ini['DGID']['local']))) {
+                    $local = (string)intval($ini['DGID']['local']);
+                    break;
+                }
+            }
         }
     }
     $GLOBALS['collector_status'] = 'ok, ' . count($streams) . ' streams' . ($local === null ? ', local DG-ID unknown' : ', local DG-ID ' . $local);

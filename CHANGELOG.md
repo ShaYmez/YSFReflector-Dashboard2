@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.4] - 2026-12-13
+
+### Changed
+- Default collector database is now `/opt/pYSFReflector3/collector3.db`; `/opt/pysfreflector/collector3.db` is tried as well, so no
+  configuration is needed with the standard pYSFReflector3 install. `COLLECTOR_DB` still overrides both.
+- The local DG-ID is also read from the `pysfreflector.ini` located next to the collector database.
+- The footer lists the paths tried when the database is not found.
+
+---
+
 ## [2.1.3] - 2026-12-13
 
 ### Fixed
