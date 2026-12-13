@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.2");
+define("VERSION", "2.1.3");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -294,7 +294,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 $lastReload->setTimezone(new DateTimeZone(TIMEZONE));
                 echo "YSFReflector-Dashboard2 V".VERSION." | Last Reload ".$lastReload->format('Y-m-d, H:i:s')." (".TIMEZONE.")";
                 if ($hasDgid) {
-                    echo " | DG-ID source: ".($dash['dgid_source'] === 'collector' ? 'collector3' : 'log only (collector3 db not readable)');
+                    echo " | DG-ID source: ".($dash['dgid_source'] === 'collector' ? 'collector3' : 'log only')." (collector3: ".htmlspecialchars($dash['collector_status'], ENT_QUOTES, 'UTF-8').")";
                 }
                 $time = microtime();
                 $time = explode(' ', $time);

@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-13
+
+### Fixed
+- Room / DG-ID empty in TRANSMITTING and Last Heard, and both same-callsign gateways ON AIR, when the transmission is in
+  the reflector's **local room** and `collector3.db` has no local DG-ID (empty `reflector` table). The local DG-ID now also
+  comes from `LOCAL_DGID` (config) or `local=` in the `[DGID]` section of `pysfreflector.ini`.
+- A stream with unknown DG-ID no longer marks every same-callsign gateway ON AIR; none is marked unless the callsign has a
+  single connection.
+- Streams are matched with the collector database also when the log line has no stream id (open stream of that user
+  through that gateway).
+
+### Added
+- The footer shows why the collector database is or is not used (`collector_status` in the API too).
+
+---
+
 ## [2.1.2] - 2026-12-12
 
 ### Fixed

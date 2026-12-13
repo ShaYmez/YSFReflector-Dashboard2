@@ -208,13 +208,18 @@ Requirements:
 - `collector3` running (`systemctl status collector`) and PHP with the `sqlite3` extension (`sudo apt install php-sqlite3`, then reload the web server).
 - The web server user (e.g. `www-data`) must be able to read the database and its folder:
   `sudo chmod 755 /opt/pysfreflector && sudo chmod 644 /opt/pysfreflector/collector3.db`.
-- The page footer shows `DG-ID source: collector3` when the database is in use.
+- The page footer shows `DG-ID source: collector3 (collector3: ok, N streams, local DG-ID X)` when the database is in use.
+  If it says `log only`, the text in brackets tells why (file not found, not readable, PHP sqlite3 missing, ...).
+- **Local room:** transmissions in the reflector's local DG-ID are reported by pYSF3 with a negative number. The dashboard
+  translates it with the local DG-ID, taken in this order from: the collector database, `define("LOCAL_DGID", 15);` in
+  `config/config.php`, `local=` in the `[DGID]` section of `pysfreflector.ini`. If the footer says `local DG-ID unknown`,
+  set `LOCAL_DGID`.
 
 ### Without collector3 (log only)
 
 The dashboard still works from the log (`Adding`, `Changed DG-ID`, the periodic gateway list). A transmission
 through a callsign that is connected on several DG-IDs is then shown with `-` instead of a guessed DG-ID,
-and every gateway with that callsign is marked ON AIR. Keep `FileLevel=1` (or `0`) in the `[Log]` section of
+and none of the gateways with that callsign is marked ON AIR (it cannot be told which one is talking). Keep `FileLevel=1` (or `0`) in the `[Log]` section of
 `pysfreflector.ini` so those lines are written.
 
 ## Support

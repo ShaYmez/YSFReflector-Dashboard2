@@ -389,7 +389,8 @@ function closeLoggedStream(&$streams, &$open, $key, $ts, $type) {
  * Config (config/config.php): define("COLLECTOR_DB", "/opt/pysfreflector/collector3.db");
  * (that path is also the default). The web server user needs read access to the file.
  *
- * Returns array('streams' => stream_id(int) => row, 'local_dgid' => ..., 'names' => dgid => name)
+ * Returns array('streams' => stream_id(int) => row, 'open' => open streams by call|gw,
+ * 'local_dgid' => ..., 'names' => dgid => name)
  * or null when not available.
  */
 function getCollectorData() {
@@ -398,8 +399,14 @@ function getCollectorData() {
         return $cache;
     }
     $cache = null;
+    $GLOBALS['collector_status'] = 'ok';
     $file = defined("COLLECTOR_DB") ? COLLECTOR_DB : '/opt/pysfreflector/collector3.db';
-    if (!is_string($file) || $file === '' || !is_readable($file)) {
+    if (!is_string($file) || $file === '' || !file_exists($file)) {
+        $GLOBALS['collector_status'] = 'database not found (' . $file . ')';
+        return null;
+    }
+    if (!is_readable($file)) {
+        $GLOBALS['collector_status'] = 'database not readable by the web server user (' . $file . ')';
         return null;
     }
     $sql = "SELECT stream_id, status, call, gw, dgid, gid_desc FROM streams";
@@ -413,33 +420,61 @@ function getCollectorData() {
             while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
                 $rows[] = $row;
             }
-            $localDgid = $db->querySingle("SELECT dgid_loc FROM reflector LIMIT 1");
+            $localDgid = @$db->querySingle("SELECT dgid_loc FROM reflector LIMIT 1");
             $db->close();
         } elseif (class_exists('PDO') && in_array('sqlite', PDO::getAvailableDrivers())) {
             $pdo = new PDO('sqlite:' . $file);
             $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
             $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
-            $localDgid = $pdo->query("SELECT dgid_loc FROM reflector LIMIT 1")->fetchColumn();
+            try {
+                $localDgid = $pdo->query("SELECT dgid_loc FROM reflector LIMIT 1")->fetchColumn();
+            } catch (Exception $e) {
+                $localDgid = null;
+            }
         } else {
+            $GLOBALS['collector_status'] = 'PHP sqlite3 extension missing (sudo apt install php-sqlite3)';
             return null;
         }
     } catch (Exception $e) {
+        $GLOBALS['collector_status'] = 'database error: ' . $e->getMessage();
         return null;
     }
     $streams = array();
+    $open = array();
     $names = array();
     foreach ($rows as $row) {
         // the column has INTEGER affinity: '0001234' is stored as 1234
         $streams[intval($row['stream_id'])] = $row;
+        if ($row['status'] === 'TX') {
+            $open[trim((string)$row['call']) . '|' . trim((string)$row['gw'])][] = $row;
+        }
         $dg = trim((string)$row['dgid']);
         $desc = trim((string)$row['gid_desc']);
         if ($dg !== '' && ctype_digit($dg) && $desc !== '' && $desc !== 'not assigned') {
             $names[(string)intval($dg)] = $desc;
         }
     }
+
+    // DG-ID of the reflector's local room: collector db, then config, then pysfreflector.ini [DGID] local
     $local = (is_scalar($localDgid) && ctype_digit(trim((string)$localDgid))) ? (string)intval($localDgid) : null;
-    $cache = array('streams' => $streams, 'local_dgid' => $local, 'names' => $names);
+    if ($local === null && defined("LOCAL_DGID") && ctype_digit((string)LOCAL_DGID)) {
+        $local = (string)intval(LOCAL_DGID);
+    }
+    if ($local === null && defined("YSFREFLECTORINIPATH") && defined("YSFREFLECTORINIFILENAME")) {
+        $ini = getConfigItem("DGID", "local", getYSFReflectorConfig());
+        if (is_string($ini) && ctype_digit(trim($ini))) {
+            $local = (string)intval($ini);
+        }
+    }
+    $GLOBALS['collector_status'] = 'ok, ' . count($streams) . ' streams' . ($local === null ? ', local DG-ID unknown' : ', local DG-ID ' . $local);
+    $cache = array('streams' => $streams, 'open' => $open, 'local_dgid' => $local, 'names' => $names);
     return $cache;
+}
+
+/** Why the collector database is (not) in use; shown in the page footer. */
+function getCollectorStatus() {
+    getCollectorData();
+    return isset($GLOBALS['collector_status']) ? $GLOBALS['collector_status'] : 'unknown';
 }
 
 /**
@@ -621,17 +656,27 @@ function getReflectorState($logLines, $now = null, $collector = null) {
     // Exact DG-ID / status of every stream from the collector database (when available)
     if ($collector !== null) {
         foreach ($streams as $i => $s) {
-            if ($s['id'] === null || !isset($collector['streams'][intval($s['id'])])) {
+            $row = null;
+            if ($s['id'] !== null && isset($collector['streams'][intval($s['id'])])) {
+                $cand = $collector['streams'][intval($s['id'])];
+                if (trim($cand['call']) === $s['callsign']) { // same id reused by another stream: ignore
+                    $row = $cand;
+                }
+            }
+            if ($row === null && $s['end'] === null) {
+                // no stream id in the log (or not found): match the one open stream of this user through this gateway
+                $k = $s['callsign'] . '|' . $s['gateway'];
+                if (isset($collector['open'][$k]) && count($collector['open'][$k]) === 1) {
+                    $row = $collector['open'][$k][0];
+                }
+            }
+            if ($row === null) {
                 continue;
             }
-            $row = $collector['streams'][intval($s['id'])];
-            if (trim($row['call']) !== $s['callsign']) {
-                continue; // same id reused by another stream: do not trust it
-            }
             $dg = trim((string)$row['dgid']);
-            if ($dg !== '' && $dg[0] === '-' && $collector['local_dgid'] !== null) {
+            if ($dg !== '' && $dg[0] === '-') {
                 // pYSF3 reports a stream of the reflector's local room as -<gateway id>, not as a DG-ID
-                $dg = $collector['local_dgid'];
+                $dg = ($collector['local_dgid'] !== null) ? $collector['local_dgid'] : '';
             }
             if ($dg !== '' && ctype_digit($dg)) {
                 $streams[$i]['dgid'] = (string)intval($dg);
@@ -793,7 +838,8 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         'last_heard'    => array(),
         'gateways'      => array(),
         'gateway_count' => count($state['gateways']),
-        'dgid_source'   => $state['source']
+        'dgid_source'   => $state['source'],
+        'collector_status' => getCollectorStatus()
     );
 
     foreach ($state['active'] as $s) {
@@ -828,7 +874,23 @@ function buildDashboardPayload($logLines, $lastHeardLimit = 20, $now = null) {
         // different DG-IDs are told apart.
         $onAir = false;
         foreach ($state['active'] as $act) {
-            if ($act['gateway'] === $gw['callsign'] && ($gw['dgid'] === null || $act['dgid'] === null || $act['dgid'] === $gw['dgid'])) {
+            if ($act['gateway'] !== $gw['callsign']) {
+                continue;
+            }
+            if ($act['dgid'] !== null) {
+                $match = ($gw['dgid'] === null || $act['dgid'] === $gw['dgid']);
+            } else {
+                // DG-ID of the stream unknown: only safe when this callsign has a single connection,
+                // otherwise we would mark gateways that are not the one transmitting
+                $same = 0;
+                foreach ($state['gateways'] as $other) {
+                    if ($other['callsign'] === $gw['callsign']) {
+                        $same++;
+                    }
+                }
+                $match = ($same === 1);
+            }
+            if ($match) {
                 $onAir = true;
                 break;
             }
