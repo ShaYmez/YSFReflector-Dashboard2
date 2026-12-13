@@ -198,7 +198,7 @@ matches those records with the stream id written in the log, so the DG-ID is exa
 
 ```php
 define("COLLECTOR_DB", "/opt/pysfreflector/collector3.db");   // default path, only needed if different
-// Optional: names shown next to each DG-ID
+// Optional: room names (if missing, the names set in collector3.py are used)
 define("DGID_DESCRIPTIONS", array("9" => "Local_reflector", "22" => "MP_Italia", "31" => "MP_Sardegna"));
 define("SHOW_GATEWAY_IP", false);   // show gateway IP:port (last octet hidden) to tell same-callsign gateways apart
 ```

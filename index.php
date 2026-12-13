@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.1");
+define("VERSION", "2.1.2");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -350,16 +350,24 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 return;
             }
             alertEl.style.display = 'block';
-            document.getElementById('tx-count').textContent = streams.length > 1 ? streams.length + ' simultaneous' : '';
+            const txCount = document.getElementById('tx-count');
+            txCount.textContent = streams.length > 1 ? streams.length + ' simultaneous' : '';
+            txCount.style.display = streams.length > 1 ? '' : 'none';
 
             let html = '';
             streams.forEach(tx => {
+                const hasRoom = (tx.dgid !== null && tx.dgid !== undefined);
                 html += '<div class="rounded-xl bg-red-500/10 border border-red-500/30 p-4">';
-                html += '<div class="flex items-center justify-between">';
                 html += '<p class="text-white/60 text-xs uppercase tracking-wide">Callsign</p>';
-                html += (tx.dgid !== null && tx.dgid !== undefined) ? dgBadge(tx) : '';
-                html += '</div>';
                 html += '<p class="text-2xl font-bold text-white mt-1">' + callsignHtml(tx.source_display, tx.qrz_link) + '</p>';
+                html += '<div class="mt-3 rounded-lg bg-white/10 px-3 py-2">';
+                html += '<p class="text-white/60 text-xs uppercase tracking-wide">Room (DG-ID)</p>';
+                if (hasRoom) {
+                    html += '<p class="text-lg font-bold text-blue-300">' + tx.dgid + (tx.dgid_description ? ' &middot; ' + tx.dgid_description : '') + '</p>';
+                } else {
+                    html += '<p class="text-lg font-bold text-white/40">-</p>';
+                }
+                html += '</div>';
                 html += '<div class="grid grid-cols-2 gap-2 mt-3">';
                 html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Target</p><p class="font-semibold">' + tx.target + '</p></div>';
                 html += '<div><p class="text-white/60 text-xs uppercase tracking-wide">Via Gateway</p><p class="font-semibold">' + tx.gateway_display + '</p></div>';

@@ -389,7 +389,8 @@ function closeLoggedStream(&$streams, &$open, $key, $ts, $type) {
  * Config (config/config.php): define("COLLECTOR_DB", "/opt/pysfreflector/collector3.db");
  * (that path is also the default). The web server user needs read access to the file.
  *
- * Returns array('streams' => stream_id(int) => row) or null when not available.
+ * Returns array('streams' => stream_id(int) => row, 'local_dgid' => ..., 'names' => dgid => name)
+ * or null when not available.
  */
 function getCollectorData() {
     static $cache = false;
@@ -401,7 +402,8 @@ function getCollectorData() {
     if (!is_string($file) || $file === '' || !is_readable($file)) {
         return null;
     }
-    $sql = "SELECT stream_id, status, call, gw, dgid FROM streams";
+    $sql = "SELECT stream_id, status, call, gw, dgid, gid_desc FROM streams";
+    $localDgid = null;
     $rows = array();
     try {
         if (class_exists('SQLite3')) {
@@ -411,11 +413,13 @@ function getCollectorData() {
             while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
                 $rows[] = $row;
             }
+            $localDgid = $db->querySingle("SELECT dgid_loc FROM reflector LIMIT 1");
             $db->close();
         } elseif (class_exists('PDO') && in_array('sqlite', PDO::getAvailableDrivers())) {
             $pdo = new PDO('sqlite:' . $file);
             $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
             $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+            $localDgid = $pdo->query("SELECT dgid_loc FROM reflector LIMIT 1")->fetchColumn();
         } else {
             return null;
         }
@@ -423,11 +427,18 @@ function getCollectorData() {
         return null;
     }
     $streams = array();
+    $names = array();
     foreach ($rows as $row) {
         // the column has INTEGER affinity: '0001234' is stored as 1234
         $streams[intval($row['stream_id'])] = $row;
+        $dg = trim((string)$row['dgid']);
+        $desc = trim((string)$row['gid_desc']);
+        if ($dg !== '' && ctype_digit($dg) && $desc !== '' && $desc !== 'not assigned') {
+            $names[(string)intval($dg)] = $desc;
+        }
     }
-    $cache = array('streams' => $streams);
+    $local = (is_scalar($localDgid) && ctype_digit(trim((string)$localDgid))) ? (string)intval($localDgid) : null;
+    $cache = array('streams' => $streams, 'local_dgid' => $local, 'names' => $names);
     return $cache;
 }
 
@@ -618,6 +629,10 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 continue; // same id reused by another stream: do not trust it
             }
             $dg = trim((string)$row['dgid']);
+            if ($dg !== '' && $dg[0] === '-' && $collector['local_dgid'] !== null) {
+                // pYSF3 reports a stream of the reflector's local room as -<gateway id>, not as a DG-ID
+                $dg = $collector['local_dgid'];
+            }
             if ($dg !== '' && ctype_digit($dg)) {
                 $streams[$i]['dgid'] = (string)intval($dg);
                 $streams[$i]['dgid_all'] = array($streams[$i]['dgid']);
@@ -687,14 +702,19 @@ function getCurrentlyTXing($logLines) {
     );
 }
 
-/** Optional human readable name of a DG-ID (config: DGID_DESCRIPTIONS array). */
+/** Name of a DG-ID: config DGID_DESCRIPTIONS first, then the names known to collector3. */
 function getDgidDescription($dgid) {
-    if ($dgid === null || !defined("DGID_DESCRIPTIONS")) {
+    if ($dgid === null) {
         return '';
     }
-    $map = DGID_DESCRIPTIONS;
-    if (is_array($map) && isset($map[(string)intval($dgid)])) {
-        return (string)$map[(string)intval($dgid)];
+    $key = (string)intval($dgid);
+    if (defined("DGID_DESCRIPTIONS") && is_array(DGID_DESCRIPTIONS) && isset(DGID_DESCRIPTIONS[$key])) {
+        return (string)DGID_DESCRIPTIONS[$key];
+    }
+    // fallback: names configured in collector3.py (gid_desc), as seen in its stream records
+    $collector = getCollectorData();
+    if ($collector !== null && isset($collector['names'][$key])) {
+        return (string)$collector['names'][$key];
     }
     return '';
 }

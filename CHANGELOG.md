@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-12
+
+### Fixed
+- **Two gateways with the same callsign, one in the reflector's local room: both showed ON AIR.** For a stream of the
+  local room pYSFReflector3 reports a negative value (`-<gateway id>`) instead of the DG-ID; it is now translated to the
+  reflector's local DG-ID (`dgid_loc` in `collector3.db`), so only the gateway of the room being used is marked.
+- The **TRANSMITTING** card now has a dedicated *Room (DG-ID)* field with number and room name of the room the
+  transmission is actually going out on (the radio may send DG-ID 00).
+- Room names fall back to the names configured in `collector3.py` when `DGID_DESCRIPTIONS` has no entry.
+
+---
+
 ## [2.1.1] - 2026-12-12
 
 ### Fixed
