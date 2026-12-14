@@ -1,8 +1,8 @@
 # YSFReflector-Dashboard2
 
-Modern web application dashboard for viewing connected gateways, repeaters, active users, and system statistics for YSFReflector and pYSFReflector.
+Modern web application dashboard for viewing connected gateways, repeaters, active users, and system statistics for G4KLX YSFReflector, IU5JAE pYSFReflector, and pYSFReflector3.
 
-Version 2.1.7 Official
+Version 2.1.8 Official
 
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 ![PHP](https://img.shields.io/badge/PHP-7.4%20%7C%208.x-purple.svg)
@@ -14,8 +14,8 @@ Version 2.1.7 Official
 - **Fully Responsive** - Works seamlessly on desktop, tablet, and mobile devices. App ready!
 - **Real-time Monitoring** - View connected gateways, last heard list, and system stats
 - **Improved TX Detection** - Faster more responsive TX update logic
-- **DG-ID support (pYSFReflector3)** - Exact DG-ID per gateway and transmission (via collector3), several simultaneous transmissions shown at once, ON AIR marker per gateway
-- **Same-callsign gateways** - Stations sharing a callsign are listed separately (identified by IP:port)
+- **DG-ID support (pYSFReflector3)** - Exact DG-ID per gateway and transmission from `collector3.db`, several transmissions at once, an ON AIR marker, a DG-ID rooms list, and a map button when the radio sends GPS. A G4KLX log with no DG-ID keeps the original screen
+- **Same-callsign gateways** - Stations sharing a callsign are listed separately (identified by IP:port). ON AIR matches callsign and room, or the single connection when the room is unknown
 - **Easy Setup** - Initial setup wizard for first-time configuration
 - **Branding** - Customize dashboard name, tagline, and logo
 - **System Monitoring** - CPU load, temperature, disk usage, and uptime
@@ -28,7 +28,7 @@ Version 2.1.7 Official
 ![YSFReflector-Dashboard2 Screenshot](./assets/ss/img/Screenshot-2025.png)
 - [LIVE!](https://ysf.freestar.network)
 
-*Dashboard showing real-time connection with pYSFReflector, including connected gateways, system information, and last heard list*
+*Dashboard showing a live reflector: connected gateways, system information, and last heard*
 
 ## Installation
 
@@ -37,14 +37,16 @@ Version 2.1.7 Official
 - PHP >= 7.4 - 8.3
 - Node.js >= 16.x (for building CSS)
 - Web server (Apache, Nginx, or lighttpd)
-- YSFReflector or pYSFReflector installed and running
+- YSFReflector, pYSFReflector, or pYSFReflector3 installed and running
+- For pYSFReflector3 DG-ID from `collector3.db`: PHP `sqlite3` (or PDO SQLite). The page still loads from the log if that database is missing
 
 ### Compatibility
 
 This dashboard has been tested and confirmed to work with:
 - **PHP Versions**: 7.4, 8.0, 8.1, 8.2, 8.3
-- **YSFReflector**: G4KLX YSFReflector (C++ implementation)
+- **YSFReflector**: G4KLX YSFReflector (C++ implementation). No DG-ID block
 - **pYSFReflector**: IU5JAE Python implementation (confirmed working)
+- **pYSFReflector3**: IU5JAE pYSFReflector3, including DG-ID, simultaneous streams, and `collector3.db`
 
 ### Step 1: Clone the Repository
 
@@ -171,13 +173,34 @@ define("YSFREFLECTORLOGPATH", "/var/log/YSFReflector/");
 define("YSFREFLECTORLOGPREFIX", "YSFReflector");
 define("YSFREFLECTORINIPATH", "/etc/");
 define("YSFREFLECTORINIFILENAME", "YSFReflector.ini");
-define("TIMEZONE", "America/New_York");
-define("REFRESHAFTER", "15"); // No longer used - dashboard updates via JavaScript
+define("LOG_TIMEZONE", "America/New_York"); // clock written in the reflector log
+define("TIMEZONE", "America/New_York");      // clock shown on the page
+define("LIVE_REFRESH_SECONDS", 2);           // minimum 1
+define("REFRESHAFTER", "15"); // Unused. The page polls LIVE_REFRESH_SECONDS
 define("DASHBOARD_NAME", "My YSF Reflector");
 define("LOGO", "https://example.com/logo.png"); // URL or local path
 ```
 
-**Note**: `REFRESHAFTER`, `SHOWOLDMHEARD`, and `SHOWPROGRESSBARS` are unused (live poll is 5 seconds). Optional layout: `LAST_HEARD_FIRST`, `SHOW_SYSTEM_INFO` — see INSTALL.md. Default branch is **master**.
+**Note**: `REFRESHAFTER`, `SHOWOLDMHEARD`, and `SHOWPROGRESSBARS` are unused. The page polls every `LIVE_REFRESH_SECONDS` (default 2) and pauses while the tab is hidden. `LOG_TIMEZONE` is the reflector log clock. If it is omitted, an existing config that sets PHP to UTC still reads the log as UTC. Optional layout: `LAST_HEARD_FIRST`, `SHOW_SYSTEM_INFO`. Default branch is **master**.
+
+### pYSFReflector3
+
+On a pYSFReflector3 log the dashboard shows the DG-ID on gateways, live transmissions, and last heard, one transmitting card per stream, and an ON AIR mark on the gateway that is talking. A G4KLX reflector has no DG-ID, so that block stays off.
+
+`collector3.db` supplies the exact DG-ID, and GPS when the radio sends it. The dashboard looks in `/opt/pYSFReflector3/collector3.db`, then `/opt/pysfreflector/collector3.db`. A missing, locked, or unreadable database leaves the page up and falls back to the log. Set `COLLECTOR_DB` only when the file lives somewhere else.
+
+```php
+define("COLLECTOR_DB", "/opt/pYSFReflector3/collector3.db");
+define("LOCAL_DGID", 15); // reflector local room, when collector reports it as a negative id
+define("DGID_DESCRIPTIONS", array("15" => "Local", "44" => "Link")); // shows the DG-ID Rooms block
+define("SHOW_GATEWAY_IP", false); // IP:port, last octet hidden
+```
+
+Without collector data, a callsign on several DG-IDs is not marked ON AIR. A callsign with one connection is. A transmission stays on the air past 180 seconds while new data lines are still arriving, or while collector3 still marks that stream TX. The 180 second window is from the latest data line.
+
+GPS positions get a Map button (OpenStreetMap, loaded only when opened) and an APRS link. GDPR mode hides the raw callsign, QRZ, GPS, and APRS.
+
+The full notes, including file permissions, the local-room lookup, and the optional gateway-address log line, are in [INSTALL.md](INSTALL.md).
 
 ### Logo Configuration
 
@@ -216,7 +239,7 @@ The logo will be automatically scaled to fit within the header while maintaining
 
 The dashboard provides a fully dynamic, real-time experience without page reloads:
 
-- **Live Dashboard Updates**: JavaScript polls the dashboard API every 5 seconds for all data
+- **Live Dashboard Updates**: JavaScript polls the dashboard API every `LIVE_REFRESH_SECONDS` (default 2) for all data
 - **Real-Time TX Status**: Instant transmission detection with dynamic show/hide of TX alert
 - **Live Last Heard List**: Automatically updates as new transmissions are logged
 - **Live Gateway List**: Real-time connected gateway updates
@@ -261,7 +284,7 @@ This project is licensed under the GPL-3.0 License - see the LICENSE file for de
 ## Credits
 - Designed by [M0VUB Aka ShaYmez](https://github.com/shaymez/YSFReflector-Dashboard2)
 - Based on the original [YSFReflector-Dashboard](https://github.com/dg9vh/YSFReflector-Dashboard) by DG9VH
-- Compatible with [pYSFReflector](https://github.com/iu5jae/pYSFReflector) by IU5JAE
+- Compatible with [pYSFReflector](https://github.com/iu5jae/pYSFReflector) and pYSFReflector3 by IU5JAE
 - Built with [Tailwind CSS](https://tailwindcss.com/)
 
 ## 💬 Support

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.8] - 2026-12-14
+
 ### Fixed
 - Unknown DG-ID no longer marks every same-callsign gateway ON AIR. A single connection is still marked; several connections are marked only when the room matches (`1 of N` in that room).
 - A locked, missing-table, or unreadable `collector3.db` no longer takes the dashboard down. The collector query is limited to open streams and the stream ids in the current log, and the database is opened read-only.
