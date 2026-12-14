@@ -6,6 +6,11 @@
  * REMOVE THIS FILE AFTER SETUP IS COMPLETE!
  */
 
+// Keep values from an existing config so a later save does not drop them.
+if (is_readable("config/config.php")) {
+    include "config/config.php";
+}
+
 // Default configuration values
 if (!defined("YSFREFLECTORLOGPATH")) define("YSFREFLECTORLOGPATH", "/var/log/YSFReflector/");
 if (!defined("YSFREFLECTORLOGPREFIX")) define("YSFREFLECTORLOGPREFIX", "YSFReflector");
@@ -25,9 +30,134 @@ if (!defined("LAST_HEARD_FIRST")) define("LAST_HEARD_FIRST", "");
 if (!defined("SHOW_SYSTEM_INFO")) define("SHOW_SYSTEM_INFO", "1");
 if (!defined("DASHBOARD_NAME")) define("DASHBOARD_NAME", "YSF Reflector Dashboard");
 if (!defined("DASHBOARD_TAGLINE")) define("DASHBOARD_TAGLINE", "Modern Dashboard for Amateur Radio");
+if (!defined("LIVE_REFRESH_SECONDS")) define("LIVE_REFRESH_SECONDS", "2");
+if (!defined("COLLECTOR_DB")) define("COLLECTOR_DB", "");
+if (!defined("LOCAL_DGID")) define("LOCAL_DGID", "");
+if (!defined("LOG_TIMEZONE")) define("LOG_TIMEZONE", constant("TIMEZONE"));
+if (!defined("SHOW_GATEWAY_IP")) define("SHOW_GATEWAY_IP", "");
 
 include "include/tools.php";
 include "include/functions.php"; // Include functions for getSupportedLogoFormats()
+
+function requestTimezone($key, $fallback) {
+    if (!isset($_GET[$key])) {
+        return $fallback;
+    }
+    $tz = (string)$_GET[$key];
+    return in_array($tz, timezone_identifiers_list(), true) ? $tz : $fallback;
+}
+
+function dgidDescriptionsText() {
+    if (!defined("DGID_DESCRIPTIONS") || !is_array(DGID_DESCRIPTIONS)) {
+        return "";
+    }
+    $lines = array();
+    foreach (DGID_DESCRIPTIONS as $id => $name) {
+        $lines[] = $id . "=" . $name;
+    }
+    return implode("\n", $lines);
+}
+
+function dgidDescriptionsDefine() {
+    if (!isset($_GET["DGID_DESCRIPTIONS_TEXT"])) {
+        return "";
+    }
+    $lines = preg_split('/\r\n|\r|\n/', (string)$_GET["DGID_DESCRIPTIONS_TEXT"]);
+    $pairs = array();
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === "" || $line[0] === "#") {
+            continue;
+        }
+        if (!preg_match('/^(\d+)\s*[=:]\s*(.{1,40})$/u', $line, $m)) {
+            continue;
+        }
+        $id = (string)intval($m[1]);
+        if ($id === "0") {
+            continue;
+        }
+        $name = trim($m[2]);
+        if ($name === "") {
+            continue;
+        }
+        $pairs[$id] = $name;
+    }
+    if (count($pairs) === 0) {
+        return "";
+    }
+    return 'define("DGID_DESCRIPTIONS", ' . var_export($pairs, true) . ");\n";
+}
+
+/**
+ * Keep define() lines the wizard does not own (for example DISABLESETUPWARNING).
+ * Form fields are rewritten from the request, including when the operator clears them.
+ */
+function preservedDefines($generated) {
+    $src = isset($GLOBALS["setup_previous_config"]) ? $GLOBALS["setup_previous_config"] : "";
+    if ($src === "") {
+        return "";
+    }
+    $managed = array(
+        "DASHBOARD_NAME", "DASHBOARD_TAGLINE", "LOGO", "YSFREFLECTORLOGPATH", "YSFREFLECTORLOGPREFIX",
+        "YSFREFLECTORINIPATH", "YSFREFLECTORINIFILENAME", "YSFREFLECTORPATH", "TIMEZONE", "LOG_TIMEZONE",
+        "REFRESHAFTER", "SHOWOLDMHEARD", "TEMPERATUREHIGHLEVEL", "SHOWPROGRESSBARS", "TEMPERATUREALERT",
+        "SHOWQRZ", "GDPR", "LAST_HEARD_FIRST", "SHOW_SYSTEM_INFO", "LIVE_REFRESH_SECONDS", "COLLECTOR_DB",
+        "LOCAL_DGID", "SHOW_GATEWAY_IP", "DGID_DESCRIPTIONS"
+    );
+    $len = strlen($src);
+    $extra = "";
+    $offset = 0;
+    while (preg_match('/define\s*\(/', $src, $m, PREG_OFFSET_CAPTURE, $offset)) {
+        $start = $m[0][1];
+        $name = "";
+        if (preg_match('/define\s*\(\s*[\'"]([A-Za-z0-9_]+)[\'"]/', $src, $nm, 0, $start)) {
+            $name = $nm[1];
+        }
+        $depth = 0;
+        $quote = "";
+        $end = null;
+        for ($i = $start; $i < $len; $i++) {
+            $ch = $src[$i];
+            if ($quote !== "") {
+                if ($ch === "\\" && $i + 1 < $len) {
+                    $i++;
+                    continue;
+                }
+                if ($ch === $quote) {
+                    $quote = "";
+                }
+                continue;
+            }
+            if ($ch === '"' || $ch === "'") {
+                $quote = $ch;
+                continue;
+            }
+            if ($ch === "(") {
+                $depth++;
+            } elseif ($ch === ")") {
+                $depth--;
+                if ($depth === 0) {
+                    $end = $i;
+                    if ($i + 1 < $len && $src[$i + 1] === ";") {
+                        $end = $i + 1;
+                    }
+                    break;
+                }
+            }
+        }
+        if ($end === null || $name === "") {
+            break;
+        }
+        $owned = in_array($name, $managed, true)
+            || strpos($generated, 'define("'.$name.'"') !== false
+            || strpos($generated, "define('".$name."'") !== false;
+        if (!$owned) {
+            $extra .= substr($src, $start, $end - $start + 1) . "\n";
+        }
+        $offset = $end + 1;
+    }
+    return $extra;
+}
 
 function createConfigLines() { 
     $out ="";
@@ -50,7 +180,8 @@ function createConfigLines() {
         "SHOWQRZ" => "string",
         "GDPR" => "string",
         "LAST_HEARD_FIRST" => "string",
-        "SHOW_SYSTEM_INFO" => "string"
+        "SHOW_SYSTEM_INFO" => "string",
+        "SHOW_GATEWAY_IP" => "string"
     ];
     
     foreach($_GET as $key=>$val) { 
@@ -75,12 +206,36 @@ function createConfigLines() {
             }
         }
     }
-    $checkboxes = ["SHOWPROGRESSBARS", "TEMPERATUREALERT", "SHOWQRZ", "GDPR", "LAST_HEARD_FIRST", "SHOW_SYSTEM_INFO"];
+    $checkboxes = ["SHOWPROGRESSBARS", "TEMPERATUREALERT", "SHOWQRZ", "GDPR", "LAST_HEARD_FIRST", "SHOW_SYSTEM_INFO", "SHOW_GATEWAY_IP"];
     foreach ($checkboxes as $cb) {
         if (strpos($out, 'define("'.$cb.'"') === false) {
             $out .= 'define("'.$cb.'", false);'."\n";
         }
     }
+
+    $logTz = requestTimezone("LOG_TIMEZONE", requestTimezone("TIMEZONE", "UTC"));
+    $out .= 'define("LOG_TIMEZONE", "'.addslashes($logTz).'");'."\n";
+
+    if (isset($_GET["LIVE_REFRESH_SECONDS"]) && $_GET["LIVE_REFRESH_SECONDS"] !== "") {
+        $refresh = filter_var($_GET["LIVE_REFRESH_SECONDS"], FILTER_VALIDATE_FLOAT);
+        if ($refresh !== false && $refresh >= 1) {
+            $out .= 'define("LIVE_REFRESH_SECONDS", '.$refresh.');'."\n";
+        }
+    }
+    if (isset($_GET["COLLECTOR_DB"])) {
+        $path = str_replace("\\", "/", trim((string)$_GET["COLLECTOR_DB"]));
+        if ($path !== "" && preg_match('#^[A-Za-z0-9_./: -]+$#', $path)) {
+            $out .= 'define("COLLECTOR_DB", "'.addslashes($path).'");'."\n";
+        }
+    }
+    if (isset($_GET["LOCAL_DGID"]) && $_GET["LOCAL_DGID"] !== "") {
+        $localDgid = filter_var($_GET["LOCAL_DGID"], FILTER_VALIDATE_INT);
+        if ($localDgid !== false && $localDgid >= 0 && $localDgid <= 99) {
+            $out .= 'define("LOCAL_DGID", '.$localDgid.');'."\n";
+        }
+    }
+    $out .= dgidDescriptionsDefine();
+    $out .= preservedDefines($out);
     return $out;
 }
 ?>
@@ -115,17 +270,34 @@ function createConfigLines() {
                 </div>
             </div>
         </div>
+    </body></html>
     <?php
+                exit;
             }
         }
+        $GLOBALS["setup_previous_config"] = is_readable("config/config.php") ? file_get_contents("config/config.php") : "";
         $configfile = fopen("config/config.php", 'w');
+        if ($configfile === false) {
+    ?>
+        <div class="container mx-auto px-4 py-12">
+            <div class="max-w-2xl mx-auto">
+                <div class="bg-red-500/20 border border-red-500 rounded-xl p-6 mb-6">
+                    <span class="text-lg">Could not write config/config.php. Check that the web server user can write the config directory.</span>
+                </div>
+            </div>
+        </div>
+    </body></html>
+    <?php
+            exit;
+        }
+        $logTz = requestTimezone("LOG_TIMEZONE", requestTimezone("TIMEZONE", "UTC"));
         fwrite($configfile,"<?php\n");
         fwrite($configfile,"/**\n");
         fwrite($configfile," * YSFReflector-Dashboard2 Configuration\n");
         fwrite($configfile," * This is an auto-generated config file!\n");
         fwrite($configfile," * Be careful when manually editing this!\n");
         fwrite($configfile," */\n\n");
-        fwrite($configfile,"date_default_timezone_set('UTC');\n\n");
+        fwrite($configfile,"date_default_timezone_set('".addslashes($logTz)."');\n\n");
         fwrite($configfile, createConfigLines());
         fwrite($configfile,"?>\n");
         fclose($configfile);
@@ -253,7 +425,7 @@ function createConfigLines() {
                         </h2>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <div>
-                                <label class="block text-sm font-semibold mb-2">Timezone</label>
+                                <label class="block text-sm font-semibold mb-2">Timezone shown on the dashboard</label>
                                 <select name="TIMEZONE" class="input-glossy w-full">
                                     <?php
                                     $timezones = timezone_identifiers_list();
@@ -266,16 +438,51 @@ function createConfigLines() {
                                 </select>
                             </div>
                             <div>
+                                <label class="block text-sm font-semibold mb-2">Log timestamp timezone</label>
+                                <select name="LOG_TIMEZONE" class="input-glossy w-full">
+                                    <?php
+                                    $current_log_tz = constant("LOG_TIMEZONE");
+                                    foreach($timezones as $tz) {
+                                        $selected = ($tz === $current_log_tz) ? 'selected' : '';
+                                        echo "<option value=\"".htmlspecialchars($tz, ENT_QUOTES, 'UTF-8')."\" $selected>".htmlspecialchars($tz, ENT_QUOTES, 'UTF-8')."</option>";
+                                    }
+                                    ?>
+                                </select>
+                                <p class="text-xs text-white/60 mt-1">The zone the reflector writes in its log. Match this to the reflector host clock.</p>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold mb-2">Live refresh (seconds)</label>
+                                <input type="number" name="LIVE_REFRESH_SECONDS" min="1" step="0.5" value="<?php echo htmlspecialchars((string)constant("LIVE_REFRESH_SECONDS"), ENT_QUOTES, 'UTF-8') ?>"
+                                       class="input-glossy w-full" placeholder="2" required>
+                                <p class="text-xs text-white/60 mt-1">How often the browser asks for a new snapshot. Minimum 1.</p>
+                            </div>
+                            <div>
                                 <label class="block text-sm font-semibold mb-2">Refresh Interval (unused)</label>
                                 <input type="number" name="REFRESHAFTER" value="<?php echo constant("REFRESHAFTER") ?>" 
                                        class="input-glossy w-full" placeholder="15" required>
-                                <p class="text-xs text-white/60 mt-1">Kept for compatibility. The dashboard polls every 5 seconds in JavaScript.</p>
+                                <p class="text-xs text-white/60 mt-1">Kept for compatibility. Live refresh uses the field above.</p>
                             </div>
                             <div>
                                 <label class="block text-sm font-semibold mb-2">Historic Logs (unused)</label>
                                 <input type="number" name="SHOWOLDMHEARD" value="<?php echo constant("SHOWOLDMHEARD") ?>" 
                                        class="input-glossy w-full" placeholder="7" required>
                                 <p class="text-xs text-white/60 mt-1">Kept for compatibility. Only today's log is read.</p>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold mb-2">collector3 database (optional)</label>
+                                <input type="text" name="COLLECTOR_DB" value="<?php echo htmlspecialchars((string)constant("COLLECTOR_DB"), ENT_QUOTES, 'UTF-8') ?>"
+                                       class="input-glossy w-full" placeholder="/opt/pYSFReflector3/collector3.db">
+                                <p class="text-xs text-white/60 mt-1">Leave empty to try the standard pYSFReflector3 paths.</p>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold mb-2">Local room DG-ID (optional)</label>
+                                <input type="number" name="LOCAL_DGID" min="0" max="99" value="<?php echo htmlspecialchars((string)constant("LOCAL_DGID"), ENT_QUOTES, 'UTF-8') ?>"
+                                       class="input-glossy w-full" placeholder="15">
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="block text-sm font-semibold mb-2">DG-ID room names (optional)</label>
+                                <textarea name="DGID_DESCRIPTIONS_TEXT" rows="4" class="input-glossy w-full" placeholder="44=Room name"><?php echo htmlspecialchars(dgidDescriptionsText(), ENT_QUOTES, 'UTF-8'); ?></textarea>
+                                <p class="text-xs text-white/60 mt-1">One room per line, as 44=Room name. Leave empty to hide the rooms block.</p>
                             </div>
                             <div>
                                 <label class="block text-sm font-semibold mb-2">Temperature Warning Level (°C)</label>
@@ -305,6 +512,10 @@ function createConfigLines() {
                             <label class="flex items-center space-x-3 cursor-pointer">
                                 <input type="checkbox" name="SHOW_SYSTEM_INFO" class="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-600 focus:ring-2 focus:ring-blue-500" <?php if (!defined("SHOW_SYSTEM_INFO") || constant("SHOW_SYSTEM_INFO")) echo "checked" ?>>
                                 <span class="text-sm font-medium">Show System Information panel</span>
+                            </label>
+                            <label class="flex items-center space-x-3 cursor-pointer">
+                                <input type="checkbox" name="SHOW_GATEWAY_IP" class="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-600 focus:ring-2 focus:ring-blue-500" <?php if (defined("SHOW_GATEWAY_IP") && constant("SHOW_GATEWAY_IP")) echo "checked" ?>>
+                                <span class="text-sm font-medium">Show gateway IP with the last octet hidden</span>
                             </label>
                             <label class="flex items-center space-x-3 cursor-pointer">
                                 <input type="checkbox" name="GDPR" class="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-600 focus:ring-2 focus:ring-blue-500" <?php if (defined("GDPR") && constant("GDPR")) echo "checked" ?>>
