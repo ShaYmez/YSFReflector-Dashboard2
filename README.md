@@ -2,7 +2,7 @@
 
 Modern web application dashboard for viewing connected gateways, repeaters, active users, and system statistics for G4KLX YSFReflector, IU5JAE pYSFReflector, and pYSFReflector3.
 
-Version 2.1.8 Official
+Version 2.1.9 Official
 
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 ![PHP](https://img.shields.io/badge/PHP-7.4%20%7C%208.x-purple.svg)

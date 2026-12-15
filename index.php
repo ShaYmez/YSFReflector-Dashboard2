@@ -35,7 +35,7 @@ $sysInfo = getSystemInfo();
 $diskInfo = getDiskInfo();
 
 // Version info
-define("VERSION", "2.1.8");
+define("VERSION", "2.1.9");
 $name = defined("DASHBOARD_NAME") ? DASHBOARD_NAME : "YSF Reflector Dashboard";
 $tagline = defined("DASHBOARD_TAGLINE") ? DASHBOARD_TAGLINE : "Modern Dashboard for Amateur Radio";
 $infoName = getConfigItem("Info", "Name", $configs);
@@ -346,6 +346,47 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             return Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2);
         }
 
+        function shownDuration(el, now) {
+            const at = parseInt(el.getAttribute('data-at'), 10);
+            const base = parseInt(el.getAttribute('data-sec'), 10) || 0;
+            if (!at) return base;
+            return base + Math.max(0, Math.floor((now - at) / 1000));
+        }
+
+        // Keep the second already on screen. A refresh only moves the clock when it is off by more than two seconds.
+        function syncDuration(el, serverSec, key) {
+            const now = Date.now();
+            const same = el.getAttribute('data-key') === key && el.getAttribute('data-at');
+            const shown = shownDuration(el, now);
+            if (same && Math.abs(shown - serverSec) <= 2) {
+                return;
+            }
+            el.setAttribute('data-key', key);
+            el.setAttribute('data-sec', String(serverSec));
+            el.setAttribute('data-at', String(now));
+            el.textContent = fmtDuration(serverSec);
+        }
+
+        function paintDurations() {
+            const now = Date.now();
+            document.querySelectorAll('#tx-list .tx-dur').forEach(function(el) {
+                if (!el.getAttribute('data-at')) return;
+                const text = fmtDuration(shownDuration(el, now));
+                if (el.textContent !== text) el.textContent = text;
+            });
+        }
+
+        function txDurationKey(tx) {
+            if (tx.id !== null && tx.id !== undefined && String(tx.id) !== '') {
+                return String(tx.id);
+            }
+            return [tx.source || '', tx.gateway || '', tx.target || '', tx.timestamp || ''].join('|');
+        }
+
+        function attrEscape(value) {
+            return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        }
+
         function dgBadge(item) {
             if (item.dgid === null || item.dgid === undefined) {
                 return '<span class="text-white/40">-</span>';
@@ -416,6 +457,14 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
             txCount.textContent = streams.length > 1 ? streams.length + ' simultaneous' : '';
             txCount.style.display = streams.length > 1 ? '' : 'none';
 
+            const kept = {};
+            document.querySelectorAll('#tx-list .tx-dur').forEach(function(el) {
+                const key = el.getAttribute('data-key');
+                if (key && el.getAttribute('data-at')) {
+                    kept[key] = { sec: el.getAttribute('data-sec'), at: el.getAttribute('data-at') };
+                }
+            });
+
             let html = '';
             streams.forEach(tx => {
                 const hasRoom = (tx.dgid !== null && tx.dgid !== undefined);
@@ -436,10 +485,24 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 html += '</div>';
                 const txGeo = geoButtons(tx);
                 if (txGeo) html += '<div class="mt-2 flex gap-2">' + txGeo + '</div>';
-                html += '<p class="text-sm text-red-300 mt-2">On air <span class="tx-dur" data-sec="' + (parseInt(tx.duration, 10) || 0) + '" data-at="' + Date.now() + '">' + fmtDuration(tx.duration) + '</span></p>';
+                const key = txDurationKey(tx);
+                const serverSec = parseInt(tx.duration, 10) || 0;
+                html += '<p class="text-sm text-red-300 mt-2">On air <span class="tx-dur" data-key="' + attrEscape(key) + '" data-sec="' + serverSec + '">' + fmtDuration(serverSec) + '</span></p>';
                 html += '</div>';
             });
             document.getElementById('tx-list').innerHTML = html;
+            document.querySelectorAll('#tx-list .tx-dur').forEach(function(el) {
+                const key = el.getAttribute('data-key');
+                const serverSec = parseInt(el.getAttribute('data-sec'), 10) || 0;
+                const prev = kept[key];
+                if (prev) {
+                    el.setAttribute('data-sec', prev.sec);
+                    el.setAttribute('data-at', prev.at);
+                }
+                syncDuration(el, serverSec, key);
+                const text = fmtDuration(shownDuration(el, Date.now()));
+                if (el.textContent !== text) el.textContent = text;
+            });
         }
 
         // DG-ID Rooms: number and name of every room defined in DGID_DESCRIPTIONS
@@ -558,13 +621,7 @@ $showSystemInfo = !defined("SHOW_SYSTEM_INFO") || SHOW_SYSTEM_INFO;
                 });
         }
 
-        // "On air" timers keep counting every second between two refreshes
-        setInterval(() => {
-            document.querySelectorAll('.tx-dur').forEach(el => {
-                const elapsed = Math.floor((Date.now() - parseInt(el.dataset.at, 10)) / 1000);
-                el.textContent = fmtDuration(parseInt(el.dataset.sec, 10) + elapsed);
-            });
-        }, 1000);
+        setInterval(paintDurations, 200);
 
         // Hidden tab: stop polling; refresh immediately when it becomes visible again
         document.addEventListener('visibilitychange', () => {
