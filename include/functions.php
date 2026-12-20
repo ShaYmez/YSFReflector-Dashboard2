@@ -308,13 +308,28 @@ function addLinkedPeer(&$peers, $peer, &$seq) {
     }
 }
 
+/** Set the room of one connection from a line that identifies it without doubt. */
+function setGatewayDgid(&$gateways, $key, $to, $line) {
+    $gateways[$key]['dgid'] = (string)intval($to);
+    $gateways[$key]['uncertain'] = false;
+    $gateways[$key]['dgid_line'] = $line;
+}
+
 /**
  * Apply a DG-ID change (pYSF3 "Changed DG-ID for X from A to B" or
- * "X Back to Home at DG-ID B") to the tracked gateways. The log only carries
- * the callsign, so when several gateways share it the change cannot be pinned
- * to one of them: they are flagged "uncertain" until the next full list.
+ * "X Back to Home at DG-ID B") to the tracked gateways. A patched reflector adds
+ * the connection: "... to B (1.2.3.4:42000)", and then the change is exact. The
+ * stock line only carries the callsign, so when several gateways share it the
+ * change cannot be pinned to one of them: they are flagged "uncertain" until a
+ * later line (gateway address, collector3 or the next full list) settles it.
+ *
+ * dgid_line is the log line of the last word about the room, exact or doubtful.
  */
-function applyGatewayDgidChange(&$gateways, $callsign, $from, $to) {
+function applyGatewayDgidChange(&$gateways, $callsign, $from, $to, $addr = null, $line = 0) {
+    if ($addr !== null && isset($gateways[$addr])) {
+        setGatewayDgid($gateways, $addr, $to, $line);
+        return;
+    }
     $cands = array();
     $exact = array();
     foreach ($gateways as $key => $gw) {
@@ -322,18 +337,19 @@ function applyGatewayDgidChange(&$gateways, $callsign, $from, $to) {
             continue;
         }
         $cands[] = $key;
-        if ($from === null || $gw['dgid'] === null || $gw['dgid'] === (string)intval($from)) {
+        // an uncertain gateway may be in any room, so it can never be ruled out
+        if ($from === null || $gw['dgid'] === null || !empty($gw['uncertain']) || $gw['dgid'] === (string)intval($from)) {
             $exact[] = $key;
         }
     }
-    $to = (string)intval($to);
     if (count($exact) === 1) {
-        $gateways[$exact[0]]['dgid'] = $to;
+        setGatewayDgid($gateways, $exact[0], $to, $line);
     } elseif (count($cands) === 1) {
-        $gateways[$cands[0]]['dgid'] = $to;
+        setGatewayDgid($gateways, $cands[0], $to, $line);
     } else {
-        foreach ($cands as $key) {
+        foreach ((count($exact) > 0 ? $exact : $cands) as $key) {
             $gateways[$key]['uncertain'] = true;
+            $gateways[$key]['dgid_line'] = $line;
         }
     }
 }
@@ -362,11 +378,17 @@ function parseTransmissionFields($logLine) {
     if (preg_match('/\bSQL:(\d+)/', $logLine, $m)) {
         $sql = intval($m[1]);
     }
+    // pYSF3 writes the DG-ID sent by the radio as SQC (0 = none)
+    $sqc = null;
+    if (preg_match('/\bSQC:(\d+)/', $logLine, $m)) {
+        $sqc = intval($m[1]);
+    }
     return array(
         'callsign' => $callsign,
         'target'   => $target,
         'gateway'  => trim($gateway),
-        'sql'      => $sql
+        'sql'      => $sql,
+        'sqc'      => $sqc
     );
 }
 
@@ -635,8 +657,12 @@ function getReflectorState($logLines, $now = null, $collector = null) {
     $seq = 0;
     $streams = array();
     $open = array();
+    $change = null; // last DG-ID change logged without its IP:port, until the stream that caused it is seen
+    $line = 0;
+    $listTs = '';
 
     foreach ($logLines as $logLine) {
+        $line++;
         $ts = substr($logLine, 3, 19);
         $msg = rtrim((string)substr($logLine, 27));
         $indented = (substr($msg, 0, 3) === '   ');
@@ -645,19 +671,29 @@ function getReflectorState($logLines, $now = null, $collector = null) {
         if ($mode !== null && !$indented) {
             if ($mode === 'linked') {
                 $gateways = $pending;
+                // The reflector writes the list from another thread: an event can land in the
+                // middle of it, and the rest of the list comes after that event.
+                $mode = 'linked_rest';
+            } elseif ($mode === 'muted') {
+                $mode = null;
             }
-            $mode = null;
             $pending = array();
         }
         if ($indented) {
+            $peer = parseLinkedPeerLine($logLine);
+            $peer['dgid_line'] = $line;
             if ($mode === 'linked') {
-                addLinkedPeer($pending, parseLinkedPeerLine($logLine), $seq);
+                addLinkedPeer($pending, $peer, $seq);
+            } elseif ($mode === 'linked_rest') {
+                addLinkedPeer($gateways, $peer, $seq);
             }
             continue;
         }
 
         if (preg_match('/^Starting p?YSFReflector/i', $msg)) {
             $gateways = array();
+            $mode = null;
+            $change = null;
             foreach (array_keys($open) as $k) {
                 closeLoggedStream($streams, $open, $k, $ts, 'RS');
             }
@@ -665,6 +701,7 @@ function getReflectorState($logLines, $now = null, $collector = null) {
         }
         if (strpos($msg, 'Currently linked repeaters/gateways') !== false) {
             $mode = 'linked';
+            $listTs = $ts;
             $pending = array();
             continue;
         }
@@ -672,8 +709,13 @@ function getReflectorState($logLines, $now = null, $collector = null) {
             $mode = 'muted';
             continue;
         }
+        if (strpos($msg, 'No repeaters/gateways muted') !== false) {
+            $mode = null;
+            continue;
+        }
         if (strpos($msg, 'No repeaters/gateways linked') !== false) {
             $gateways = array();
+            $mode = null;
             continue;
         }
         if (preg_match('/^Adding\s+(\S+)\s+\(([^)]+)\)(?:\s+DG-ID\s+(\d+))?/', $msg, $m)) {
@@ -685,7 +727,8 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 'dgid'      => (isset($m[3]) && $m[3] !== '') ? (string)intval($m[3]) : null,
                 'connected' => $ts,
                 't_hold'    => null,
-                'uncertain' => false
+                'uncertain' => false,
+                'dgid_line' => $line
             );
             continue;
         }
@@ -705,8 +748,12 @@ function getReflectorState($logLines, $now = null, $collector = null) {
         }
         // "Static DG-ID (44) via Options for GW": the gateway chose its room with an options packet, normally
         // a moment after it connected. The log has no IP, so with several connections of the same callsign it
-        // belongs to the newest one.
-        if (preg_match('/^Static DG-ID \((\d+)\) via Options for (\S+)/', $msg, $m)) {
+        // belongs to the newest one, unless a patched reflector adds "(IP:port)" at the end.
+        if (preg_match('/^Static DG-ID \((\d+)\) via Options for (\S+)(?:\s+\(([^)]+)\))?/', $msg, $m)) {
+            if (isset($m[3]) && isset($gateways[$m[3]])) {
+                setGatewayDgid($gateways, $m[3], $m[1], $line);
+                continue;
+            }
             $to = (string)intval($m[1]);
             $cands = array();
             foreach ($gateways as $k => $gw) {
@@ -715,7 +762,7 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 }
             }
             if (count($cands) === 1) {
-                $gateways[$cands[0]]['dgid'] = $to;
+                setGatewayDgid($gateways, $cands[0], $to, $line);
             } elseif (count($cands) > 1) {
                 $newest = null;
                 foreach ($cands as $k) {
@@ -726,21 +773,32 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 $eventAt = logStampToUnix($ts);
                 $connectedAt = ($newest !== null) ? logStampToUnix($gateways[$newest]['connected']) : false;
                 if ($newest !== null && $eventAt !== false && $connectedAt !== false && ($eventAt - $connectedAt) <= 30) {
-                    $gateways[$newest]['dgid'] = $to;
+                    setGatewayDgid($gateways, $newest, $to, $line);
                 } else {
                     foreach ($cands as $k) {
                         $gateways[$k]['uncertain'] = true;
+                        $gateways[$k]['dgid_line'] = $line;
                     }
                 }
             }
             continue;
         }
-        if (preg_match('/^Changed DG-ID for (\S+)\s+from (\d+) to (\d+)/', $msg, $m)) {
-            applyGatewayDgidChange($gateways, $m[1], $m[2], $m[3]);
+        if (preg_match('/^Changed DG-ID for (\S+)\s+from (\d+) to (\d+)(?:\s+\(([^)]+)\))?/', $msg, $m)) {
+            $addr = isset($m[4]) ? $m[4] : null;
+            $change = null;
+            if ($addr === null || !isset($gateways[$addr])) {
+                $change = array('callsign' => $m[1], 'to' => intval($m[3]), 'ts' => logStampToUnix($ts), 'stream' => null, 'before' => array());
+                foreach ($gateways as $k => $gw) {
+                    if ($gw['callsign'] === $m[1]) {
+                        $change['before'][$k] = $gw;
+                    }
+                }
+            }
+            applyGatewayDgidChange($gateways, $m[1], $m[2], $m[3], $addr, $line);
             continue;
         }
-        if (preg_match('/^(\S+) Back to Home at DG-ID (\d+)/', $msg, $m)) {
-            applyGatewayDgidChange($gateways, $m[1], null, $m[2]);
+        if (preg_match('/^(\S+) Back to Home at DG-ID (\d+)(?:\s+\(([^)]+)\))?/', $msg, $m)) {
+            applyGatewayDgidChange($gateways, $m[1], null, $m[2], isset($m[3]) ? $m[3] : null, $line);
             continue;
         }
         // Optional line written by a patched reflector: "<id> Gateway address 1.2.3.4:42000" = the exact
@@ -750,7 +808,18 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 $idx = $open[$m[1]];
                 $addr = trim($m[2]);
                 $streams[$idx]['gw_addr'] = $addr;
-                if (isset($gateways[$addr]) && $gateways[$addr]['dgid'] !== null) {
+                // The transmission that caused the last room change: now we know which connection moved.
+                // The others with the same callsign go back to what was known before the change.
+                if ($change !== null && $change['stream'] === $m[1] && isset($gateways[$addr])) {
+                    foreach ($change['before'] as $k => $gw) {
+                        if (isset($gateways[$k])) {
+                            $gateways[$k] = $gw;
+                        }
+                    }
+                    setGatewayDgid($gateways, $addr, $change['to'], $line);
+                    $change = null;
+                }
+                if (isset($gateways[$addr]) && $gateways[$addr]['dgid'] !== null && empty($gateways[$addr]['uncertain'])) {
                     $streams[$idx]['dgid'] = $gateways[$addr]['dgid'];
                     $streams[$idx]['dgid_all'] = array($gateways[$addr]['dgid']);
                     $streams[$idx]['uncertain'] = false;
@@ -783,6 +852,17 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                     $streams[$open[$key]]['heard'] = $heard;
                 }
                 continue;
+            }
+            // The reflector logs the room change and then the stream that asked for it, one after the other
+            if ($change !== null) {
+                $streamAt = logStampToUnix($ts);
+                if ($change['stream'] === null && $id !== null && $f['gateway'] === $change['callsign']
+                    && ($f['sqc'] === null || $f['sqc'] === $change['to'])
+                    && $streamAt !== false && $change['ts'] !== false && abs($streamAt - $change['ts']) <= 1) {
+                    $change['stream'] = $id;
+                } else {
+                    $change = null;
+                }
             }
             $dgids = array();
             $uncertain = false;
@@ -819,6 +899,7 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 'uncertain' => $uncertain,
                 'exact'     => false,
                 'gw_addr'   => null,
+                'line'      => $line,
                 'lat'       => null,
                 'lon'       => null,
                 'aprs'      => '',
@@ -844,7 +925,9 @@ function getReflectorState($logLines, $now = null, $collector = null) {
         }
     }
     if ($mode === 'linked') {
-        $gateways = $pending;
+        // The log ends with the list. If it was written just now it may be incomplete: keep the gateways not listed yet.
+        $listAt = logStampToUnix($listTs);
+        $gateways = ($listAt !== false && ($now - $listAt) <= 2) ? $pending + $gateways : $pending;
     }
 
     // Exact DG-ID / status of every stream from the collector database (when available)
@@ -900,6 +983,15 @@ function getReflectorState($logLines, $now = null, $collector = null) {
                 $streams[$i]['end_type'] = $row['status'];
                 $streams[$i]['collector_open'] = false;
             }
+        }
+    }
+
+    // A stream with a known connection (gateway address) and an exact room (collector3) also tells the room
+    // of that connection, unless the log said something newer about it.
+    foreach ($streams as $s) {
+        if ($s['exact'] && $s['gw_addr'] !== null && isset($gateways[$s['gw_addr']])
+            && $s['line'] > $gateways[$s['gw_addr']]['dgid_line']) {
+            setGatewayDgid($gateways, $s['gw_addr'], $s['dgid'], $s['line']);
         }
     }
 
